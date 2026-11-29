@@ -543,7 +543,7 @@ function buildServer(
   mode: ToolMode
 ) {
   const server = new Server(
-    { name: "keyhall", version: "0.3.0" },
+    { name: "keyhall", version: "0.3.1" },
     {
       capabilities: {
         tools: {},
