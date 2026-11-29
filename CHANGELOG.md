@@ -4,6 +4,16 @@ All notable changes to keyhall are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.1] - 2026-11-29
+
+### Added
+
+- **Skill tools for Tools Mode and Code Mode**: exposed `keyhall__list_skills` and
+  `keyhall__get_skill` alongside the native `io.modelcontextprotocol/skills` extension whenever a
+  token reaches at least one skill. Agents in Code Mode (`search` / `execute`) and MCP clients
+  without the skills extension can now discover skills, inspect versions and read `SKILL.md` or
+  supporting files on demand.
+
 ## [0.3.0] - 2026-11-25
 
 ### Added
