@@ -1,4 +1,5 @@
 import {
+  ActivityIcon,
   Building2Icon,
   CheckIcon,
   ChevronsUpDownIcon,
@@ -53,6 +54,7 @@ export type Page =
   | "tokens"
   | "team"
   | "approvals"
+  | "activity"
 
 export type SidebarActions = {
   newOrg: () => void
@@ -197,7 +199,7 @@ export function AppSidebar({
   onViewChange: (view: View) => void
   page: Page
   onPageChange: (page: Page) => void
-  counts: Record<Page, number>
+  counts: Record<Exclude<Page, "activity">, number>
   user: { name: string; email: string }
   actions: SidebarActions
 }) {
@@ -357,6 +359,12 @@ export function AppSidebar({
           label={t("nav.tokens")}
           count={counts.tokens}
           onClick={() => onPageChange("tokens")}
+        />
+        <NavItem
+          active={page === "activity"}
+          icon={<ActivityIcon />}
+          label={t("nav.activity")}
+          onClick={() => onPageChange("activity")}
         />
         <NavItem
           active={page === "team"}

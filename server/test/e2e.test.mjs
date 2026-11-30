@@ -497,6 +497,146 @@ describe("keyhall", () => {
     tokens.scope = scoped.json.key
   })
 
+  test("MCP audit records outcomes, redacts client arguments and enforces per-token limits", async () => {
+    const create = (data) =>
+      call("/api/admin/tokens", {
+        method: "POST",
+        admin: true,
+        body: {
+          name: "audit-test",
+          target: { kind: "project", id: "prj-default" },
+          ...data,
+        },
+      })
+    assert.equal((await create({ rateLimitPerMin: 1.5 })).status, 400)
+    const limited = await create({ rateLimitPerMin: 2 })
+    assert.equal(limited.status, 201, limited.text)
+    const { id, key } = limited.json
+    const invoke = async (name, args) =>
+      (await mcp(key, "tools/call", { name, arguments: args })).result
+    const audit = async (params) => {
+      const res = await call(
+        `/api/admin/audit?${new URLSearchParams(params)}`,
+        { admin: true }
+      )
+      assert.equal(res.status, 200, res.text)
+      return res.json
+    }
+    assert.equal((await call("/api/admin/audit")).status, 401)
+    assert.equal(
+      (await call("/api/admin/audit?limit=0", { admin: true })).status,
+      400
+    )
+
+    const echo = await invoke("echo__echo", {
+      text: "logged input",
+      extra: {
+        password: "client-password",
+        access_token: "client-token",
+        Authorization: "client-header",
+        secret: "client-secret",
+      },
+    })
+    assert.equal(echo.content[0].text, "logged input")
+    const second = await invoke("echo__echo", { text: "🙂".repeat(1000) })
+    assert.ok(!second.isError)
+    const blocked = await invoke("echo__show_env", {})
+    assert.equal(blocked.isError, true)
+    assert.match(blocked.content[0].text, /rate limit exceeded/i)
+    const denied = await mcp(tokens.scope, "tools/call", {
+      name: "echo__show_env",
+    })
+    assert.equal(denied.result.isError, true)
+
+    const filters = {
+      tokenId: id,
+      connectionId: ids.stdio,
+      status: "ok",
+      orgId: "org-default",
+      projectId: "prj-default",
+      q: "AUDIT-TEST",
+    }
+    const first = await audit({ ...filters, limit: 1 })
+    const next = await audit({ ...filters, limit: 1, cursor: first.nextCursor })
+    assert.ok(first.nextCursor)
+    assert.equal(next.nextCursor, null)
+    const successes = [...first.items, ...next.items]
+    assert.equal(successes.length, 2)
+    assert.notEqual(successes[0].id, successes[1].id)
+    assert.ok(
+      new Date(successes[0].createdAt) >= new Date(successes[1].createdAt)
+    )
+    assert.ok(
+      successes.every(
+        (item) =>
+          item.tokenId === id &&
+          item.tool === "echo__echo" &&
+          item.durationMs >= 0 &&
+          item.actor === "admin@example.com"
+      )
+    )
+    const short = successes.find((item) =>
+      item.argsSummary.includes("logged input")
+    )
+    assert.deepEqual(JSON.parse(short.argsSummary).extra, {
+      password: "[REDACTED]",
+      access_token: "[REDACTED]",
+      Authorization: "[REDACTED]",
+      secret: "[REDACTED]",
+    })
+    const long = successes.find((item) => item.id !== short.id)
+    assert.ok(Buffer.byteLength(long.argsSummary) <= 2048)
+    assert.equal(JSON.parse(long.argsSummary).truncated, true)
+    assert.equal(
+      (await audit({ ...filters, connectionId: ids.api })).items.length,
+      0
+    )
+    assert.equal(
+      (await audit({ status: "denied", q: "echo__show_env" })).items[0].tool,
+      "echo__show_env"
+    )
+    const [rate] = (await audit({ tokenId: id, status: "rate_limited" })).items
+    assert.equal(rate.tool, "echo__show_env")
+    assert.match(rate.errorMessage, /rate limit exceeded/i)
+
+    const patch = (body) =>
+      call(`/api/admin/tokens/${id}`, { method: "PATCH", admin: true, body })
+    assert.equal((await patch({ mode: "code" })).status, 204)
+    const list = async () =>
+      (await call("/api/admin/tokens", { admin: true })).json.find(
+        (token) => token.id === id
+      )
+    assert.equal((await list()).rateLimitPerMin, 2)
+    assert.equal((await patch({ rateLimitPerMin: null })).status, 204)
+    assert.equal((await list()).rateLimitPerMin, null)
+    assert.equal((await list()).mode, "code")
+    const run = await invoke("execute", {
+      code: `return await call("echo__show_env")`,
+    })
+    assert.match(run.content[0].text, /FOO=s3cret-v1/)
+    const auditedCode = await audit({ tokenId: id, status: "ok" })
+    assert.ok(
+      auditedCode.items.some(
+        (item) =>
+          item.tool === "execute" &&
+          item.mode === "code" &&
+          item.durationMs >= 0
+      )
+    )
+    const internal = auditedCode.items.find(
+      (item) => item.tool === "echo__show_env"
+    )
+    assert.equal(internal.mode, "code")
+    assert.equal(internal.connectionId, ids.stdio)
+    assert.equal(internal.argsSummary, null)
+    assert.ok(!JSON.stringify(auditedCode).includes("s3cret-v1"))
+
+    await mcp(key, "skills/list")
+    const skills = (await audit({ tokenId: id, q: "skills/list" })).items
+    assert.equal(skills[0].mode, "skills")
+    assert.equal(skills[0].status, "ok")
+  })
+
   test("the MCP endpoint rejects missing and invalid tokens", async () => {
     assert.equal((await mcp(undefined, "tools/list")).status, 401)
     const invalid = await mcp("kh_invalid", "tools/list")

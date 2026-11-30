@@ -39,12 +39,26 @@ export type ToolMode = "tools" | "code"
 export const toolMode = (metadata: unknown): ToolMode =>
   (metadata as { mode?: unknown } | null)?.mode === "code" ? "code" : "tools"
 
+export function tokenRateLimit(metadata: unknown): number | null {
+  const limit = (metadata as { rateLimitPerMin?: unknown } | null)
+    ?.rateLimitPerMin
+  return typeof limit === "number" && Number.isSafeInteger(limit) && limit > 0
+    ? limit
+    : null
+}
+
 export type Access = {
   target: Target
   links: Link[]
   mode: ToolMode
   // The caller, for the vault's read log and approvals.
-  token: { id: string; name: string; userId: string }
+  token: {
+    id: string
+    name: string
+    userId: string
+    email: string
+    rateLimitPerMin: number | null
+  }
 }
 
 const SEP = "__"
@@ -113,14 +127,22 @@ export async function findTarget(
   userId: string,
   permissions: Record<string, string[]> | null
 ): Promise<Target | undefined> {
+  return (await findTokenOwner(userId, permissions))?.target
+}
+
+async function findTokenOwner(
+  userId: string,
+  permissions: Record<string, string[]> | null
+) {
   const [owner] = await db
-    .select({ role: user.role, banned: user.banned })
+    .select({ role: user.role, banned: user.banned, email: user.email })
     .from(user)
     .where(eq(user.id, userId))
   if (!owner || owner.banned) return undefined
-  return owner.role === "admin"
+  const target = await (owner.role === "admin"
     ? adminTarget(permissions)
-    : memberTarget(userId, permissions)
+    : memberTarget(userId, permissions))
+  return target && { target, email: owner.email }
 }
 
 export async function linksFor(target: Target): Promise<Link[]> {
@@ -197,19 +219,21 @@ export async function linksFor(target: Target): Promise<Link[]> {
 export async function resolveToken(key: string): Promise<Access | undefined> {
   const { valid, key: apiKey } = await auth.api.verifyApiKey({ body: { key } })
   if (!valid || !apiKey) return undefined
-  const target = await findTarget(
+  const owner = await findTokenOwner(
     apiKey.referenceId,
     apiKey.permissions as Record<string, string[]> | null
   )
-  if (!target) return undefined
+  if (!owner) return undefined
   return {
-    target,
-    links: await linksFor(target),
+    target: owner.target,
+    links: await linksFor(owner.target),
     mode: toolMode(apiKey.metadata),
     token: {
       id: apiKey.id,
       name: apiKey.name ?? apiKey.id,
       userId: apiKey.referenceId,
+      email: owner.email,
+      rateLimitPerMin: tokenRateLimit(apiKey.metadata),
     },
   }
 }

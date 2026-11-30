@@ -27,6 +27,7 @@ import {
 } from "@/lib/api"
 import { authClient } from "@/lib/auth-client"
 import { useI18n } from "@/lib/i18n"
+import { Activity } from "./activity"
 import { Approvals } from "./approvals"
 import { Connections } from "./connections"
 import { Scopes } from "./scopes"
@@ -60,6 +61,7 @@ const pages: Page[] = [
   "tokens",
   "team",
   "approvals",
+  "activity",
 ]
 
 function savedView(orgs: Org[]): View | null {
@@ -455,6 +457,14 @@ export function Dashboard({
               tokens={inView.tokens}
               scopes={scopes}
               reload={reload}
+            />
+          )}
+          {page === "activity" && (
+            <Activity
+              key={JSON.stringify([view.org.id, view.project?.id])}
+              view={view}
+              tokens={inView.tokens}
+              connections={inView.connections}
             />
           )}
           {page === "approvals" && (

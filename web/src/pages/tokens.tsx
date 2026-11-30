@@ -1,5 +1,6 @@
 import {
   BracesIcon,
+  GaugeIcon,
   KeyRoundIcon,
   ListIcon,
   MoreHorizontalIcon,
@@ -100,6 +101,7 @@ export function Tokens({
   const [mode, setMode] = useState<Mode>("code")
   const [shown, setShown] = useState<Snippet>("claude")
   const [pending, setPending] = useState(false)
+  const [editingLimit, setEditingLimit] = useState<Token>()
   const orgScopes = scopes.filter((s) => s.orgId === org?.id)
   const viewScopes: Pick<Scope, "id" | "name">[] =
     member?.scopes ??
@@ -157,6 +159,7 @@ export function Tokens({
           target: { kind: level, id },
           expiresInDays: expiry === "never" ? undefined : Number(expiry),
           mode,
+          rateLimitPerMin: member ? undefined : formRateLimit(form),
         },
       })
       setCreated({ key })
@@ -190,6 +193,25 @@ export function Tokens({
       reload()
     } catch (err) {
       toast.error((err as Error).message)
+    }
+  }
+
+  async function saveLimit(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault()
+    if (!editingLimit) return
+    const rateLimitPerMin = formRateLimit(new FormData(e.currentTarget))
+    setPending(true)
+    try {
+      await api(`/tokens/${editingLimit.id}`, {
+        method: "PATCH",
+        body: { rateLimitPerMin },
+      })
+      setEditingLimit(undefined)
+      reload()
+    } catch (err) {
+      toast.error((err as Error).message)
+    } finally {
+      setPending(false)
     }
   }
 
@@ -264,6 +286,12 @@ export function Tokens({
                     {t("tokens.modeCode")}
                   </StatusPill>
                 )}
+                {tk.rateLimitPerMin != null && (
+                  <StatusPill tone="neutral" dot={false}>
+                    <GaugeIcon className="size-3" />
+                    {t("tokens.rateLimitValue", { count: tk.rateLimitPerMin })}
+                  </StatusPill>
+                )}
                 <span className="flex flex-col gap-0.5">
                   <span className="text-muted-foreground">
                     {t("tokens.lastUsed")}
@@ -299,6 +327,12 @@ export function Tokens({
                       ? t("tokens.toTools")
                       : t("tokens.toCode")}
                   </DropdownMenuItem>
+                  {!member && (
+                    <DropdownMenuItem onClick={() => setEditingLimit(tk)}>
+                      <GaugeIcon />
+                      {t("tokens.editRateLimit")}
+                    </DropdownMenuItem>
+                  )}
                   <DropdownMenuItem
                     variant="destructive"
                     onClick={() => revoke(tk)}
@@ -472,6 +506,7 @@ export function Tokens({
                       : t("tokens.modeToolsHint")}
                   </FieldDescription>
                 </Field>
+                {!member && <RateLimitField id="t-create-limit" />}
                 <Field>
                   <FieldLabel>{t("tokens.expiry")}</FieldLabel>
                   <Segmented
@@ -508,6 +543,66 @@ export function Tokens({
           )}
         </DialogContent>
       </Dialog>
+      {editingLimit && (
+        <Dialog
+          open
+          onOpenChange={(open) => !open && setEditingLimit(undefined)}
+        >
+          <DialogContent>
+            <DialogHeader>
+              <DialogTitle>{t("tokens.editRateLimit")}</DialogTitle>
+              <DialogDescription>
+                {editingLimit.name ?? editingLimit.start}
+              </DialogDescription>
+            </DialogHeader>
+            <form onSubmit={saveLimit} className="space-y-4">
+              <RateLimitField
+                id="t-edit-limit"
+                value={editingLimit.rateLimitPerMin}
+              />
+              <DialogFooter>
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => setEditingLimit(undefined)}
+                >
+                  {t("common.cancel")}
+                </Button>
+                <Button type="submit" disabled={pending}>
+                  {t("common.save")}
+                </Button>
+              </DialogFooter>
+            </form>
+          </DialogContent>
+        </Dialog>
+      )}
     </>
+  )
+}
+
+function formRateLimit(form: FormData) {
+  const value = form.get("rateLimitPerMin")
+  return value ? Number(value) : null
+}
+
+function RateLimitField({ id, value }: { id: string; value?: number | null }) {
+  const { t } = useI18n()
+  return (
+    <Field>
+      <FieldLabel htmlFor={id}>{t("tokens.rateLimit")}</FieldLabel>
+      <Input
+        id={id}
+        name="rateLimitPerMin"
+        type="number"
+        min={1}
+        max={Number.MAX_SAFE_INTEGER}
+        step={1}
+        defaultValue={value ?? undefined}
+        aria-describedby={`${id}-hint`}
+      />
+      <FieldDescription id={`${id}-hint`}>
+        {t("tokens.rateLimitHint")}
+      </FieldDescription>
+    </Field>
   )
 }

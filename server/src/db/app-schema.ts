@@ -1,5 +1,6 @@
 import { sql } from "drizzle-orm"
 import {
+  index,
   integer,
   primaryKey,
   sqliteTable,
@@ -384,3 +385,32 @@ export const notificationChannel = sqliteTable("notification_channel", {
   lastError: text("last_error"),
   ...timestamps,
 })
+
+// Keep call history after tokens, connections or projects are removed.
+export const toolCall = sqliteTable(
+  "tool_call",
+  {
+    id: text("id").primaryKey(),
+    orgId: text("org_id").notNull(),
+    projectId: text("project_id"),
+    tokenId: text("token_id").notNull(),
+    tokenName: text("token_name").notNull(),
+    actor: text("actor").notNull(),
+    connectionId: text("connection_id"),
+    connectionSlug: text("connection_slug"),
+    tool: text("tool").notNull(),
+    mode: text("mode", { enum: ["tools", "code", "skills"] }).notNull(),
+    status: text("status", {
+      enum: ["ok", "error", "denied", "rate_limited"],
+    }).notNull(),
+    durationMs: integer("duration_ms").notNull(),
+    argsSummary: text("args_summary"),
+    errorMessage: text("error_message"),
+    createdAt: timestamps.createdAt,
+  },
+  (t) => [
+    index("tool_call_org_created_idx").on(t.orgId, t.createdAt, t.id),
+    index("tool_call_token_created_idx").on(t.tokenId, t.createdAt),
+    index("tool_call_created_idx").on(t.createdAt, t.id),
+  ]
+)

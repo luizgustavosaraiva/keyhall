@@ -9,9 +9,11 @@ import { approvals } from "./approvals.js"
 import { auth } from "./auth.js"
 import { assertEncryptionKey } from "./crypto.js"
 import { runMigrations } from "./db/migrate.js"
+import { startAuditMaintenance } from "./mcp/audit.js"
 import { handleMcp } from "./mcp/gateway.js"
 import { notifications } from "./notifications.js"
 import { admin } from "./routes/admin.js"
+import { adminAudit } from "./routes/admin-audit.js"
 import { adminSecrets } from "./routes/admin-secrets.js"
 import { adminSkills } from "./routes/admin-skills.js"
 import {
@@ -27,6 +29,7 @@ import { adminTeam, invite, me } from "./routes/team.js"
 
 assertEncryptionKey()
 runMigrations()
+startAuditMaintenance()
 await announceSetup()
 
 // The root package.json holds the release version (src/ and dist/ sit at the same depth).
@@ -38,6 +41,7 @@ const app = new Hono()
 
 app.on(["GET", "POST"], "/api/auth/*", (c) => auth.handler(c.req.raw))
 app.get("/api/health", (c) => c.json({ ok: true, version }))
+app.route("/api/admin/audit", adminAudit)
 app.route("/api/admin/secrets", adminSecrets)
 app.route("/api/admin/skills", adminSkills)
 app.route("/api/admin/members", adminTeam)
