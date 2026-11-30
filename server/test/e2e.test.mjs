@@ -637,6 +637,48 @@ describe("keyhall", () => {
     assert.equal(skills[0].status, "ok")
   })
 
+  test("Code Mode charges one quota slot per request and audits nested calls", async () => {
+    const created = await call("/api/admin/tokens", {
+      method: "POST",
+      admin: true,
+      body: {
+        name: "code-rate-test",
+        target: { kind: "project", id: "prj-default" },
+        mode: "code",
+        rateLimitPerMin: 1,
+      },
+    })
+    assert.equal(created.status, 201, created.text)
+    const execute = () =>
+      mcp(created.json.key, "tools/call", {
+        name: "execute",
+        arguments: {
+          code: `return await call("echo__echo", { text: "nested" })`,
+        },
+      })
+    const first = await execute()
+    assert.equal(first.result.content[0].text, '"nested"')
+    const second = await execute()
+    assert.equal(second.result.isError, true)
+    const message = second.result.content[0].text
+    assert.match(
+      message,
+      /Rate limit exceeded .* Try again in (?:[1-9]|[1-5]\d|60)s\.$/
+    )
+
+    const audit = await call(`/api/admin/audit?tokenId=${created.json.id}`, {
+      admin: true,
+    })
+    assert.equal(audit.status, 200, audit.text)
+    const rows = audit.json.items
+    assert.equal(rows.length, 3)
+    assert.equal(rows.find((r) => r.tool === "echo__echo").status, "ok")
+    assert.ok(rows.some((r) => r.tool === "execute" && r.status === "ok"))
+    const blocked = rows.find((r) => r.status === "rate_limited")
+    assert.equal(blocked.tool, "execute")
+    assert.equal(blocked.errorMessage, message)
+  })
+
   test("the MCP endpoint rejects missing and invalid tokens", async () => {
     assert.equal((await mcp(undefined, "tools/list")).status, 401)
     const invalid = await mcp("kh_invalid", "tools/list")
@@ -802,6 +844,12 @@ describe("keyhall", () => {
     const waiting = await echo("a")
     assert.equal(waiting.result.isError, true)
     assert.match(waiting.result.content[0].text, /waiting for an admin/)
+    const audit = await call(
+      "/api/admin/audit?status=error&q=echo__echo&limit=1",
+      { admin: true }
+    )
+    assert.equal(audit.status, 200, audit.text)
+    assert.equal(audit.json.items[0].errorMessage, "Waiting for admin approval")
     const req = await pendingFor("a")
     assert.equal(req.tool, "echo")
     assert.equal(req.tokenName, "project")

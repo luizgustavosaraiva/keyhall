@@ -16,10 +16,10 @@ type Report = (status: Status, message?: string) => void
 
 const windows = new Map<string, { expires: number; count: number }>()
 const minute = 60_000
-function overLimit({ id, rateLimitPerMin }: Access["token"]) {
+function reserveCall({ id, rateLimitPerMin }: Access["token"]): number | null {
   if (rateLimitPerMin === null) {
     windows.delete(id)
-    return false
+    return null
   }
   const now = performance.now()
   let window = windows.get(id)
@@ -27,9 +27,10 @@ function overLimit({ id, rateLimitPerMin }: Access["token"]) {
     window = { count: 0, expires: now + minute }
     windows.set(id, window)
   }
-  if (window.count >= rateLimitPerMin) return true
+  if (window.count >= rateLimitPerMin)
+    return Math.ceil((window.expires - now) / 1000)
   window.count++
-  return false
+  return null
 }
 
 const maxSummaryBytes = 2048
@@ -112,12 +113,14 @@ export async function auditMcp<T>(
 
 export function auditTool(
   access: Access,
-  call: Call,
+  call: Call & { nested?: boolean },
   run: (report: Report) => CallToolResult | Promise<CallToolResult>
 ) {
   return auditMcp(access, call, async (report) => {
-    if (overLimit(access.token)) {
-      const message = `Rate limit exceeded (${access.token.rateLimitPerMin} calls per minute). Try again in a minute.`
+    // The MCP request already used one slot. The sandbox caps its nested calls.
+    const retryAfterSeconds = call.nested ? null : reserveCall(access.token)
+    if (retryAfterSeconds !== null) {
+      const message = `Rate limit exceeded (${access.token.rateLimitPerMin} calls per minute). Try again in ${retryAfterSeconds}s.`
       report("rate_limited", message)
       return {
         isError: true,

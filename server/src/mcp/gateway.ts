@@ -379,7 +379,7 @@ async function callTool(
         : "tools"
   return auditTool(
     access,
-    { tool: name, mode, link, args: nested ? undefined : args },
+    { tool: name, mode, link, nested, args: nested ? undefined : args },
     (report) =>
       invokeTool(access, agentSecrets, skills, name, args, link, report)
   )
@@ -392,7 +392,7 @@ async function invokeTool(
   name: string,
   args: Record<string, unknown> | undefined,
   link: Link | undefined,
-  report: (status: "denied", message: string) => void
+  report: (status: "denied" | "error", message: string) => void
 ): Promise<CallToolResult> {
   function deny() {
     report("denied", "Tool not allowed")
@@ -436,7 +436,8 @@ async function invokeTool(
         isError: true,
       }
     }
-    if (outcome.status === "pending")
+    if (outcome.status === "pending") {
+      report("error", "Waiting for admin approval")
       return {
         content: [
           {
@@ -446,6 +447,7 @@ async function invokeTool(
         ],
         isError: true,
       }
+    }
   }
 
   if (link.conn.kind === "api") {
