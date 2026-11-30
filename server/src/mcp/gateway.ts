@@ -312,22 +312,26 @@ async function callSkillTool(
           files: item.active.files.map((f) => f.path),
         }
       }),
-      ...external.map(({ link, skill }) => ({
-        slug: skill.frontmatter.name,
-        source: "upstream",
-        connection: link.conn.slug,
-        ...(multi ? { project: link.project.slug } : {}),
-        description: skill.frontmatter.description,
-        uri: skill.uri,
-        files:
-          skill.resources === "dynamic"
-            ? "dynamic"
-            : skill.resources
-                .filter((resource) => resource.uri !== skill.uri)
-                .map((resource) =>
-                  resource.uri.slice(skill.uri.lastIndexOf("/") + 1)
-                ),
-      })),
+      ...external.map(({ link, skill }) => {
+        const dir = skill.uri.slice(0, skill.uri.lastIndexOf("/") + 1)
+        return {
+          slug: skill.frontmatter.name,
+          source: "upstream",
+          connection: link.conn.slug,
+          ...(multi ? { project: link.project.slug } : {}),
+          description: skill.frontmatter.description,
+          uri: skill.uri,
+          files:
+            skill.resources === "dynamic"
+              ? "dynamic"
+              : skill.resources
+                  .filter(
+                    (resource) =>
+                      resource.uri !== skill.uri && resource.uri.startsWith(dir)
+                  )
+                  .map((resource) => resource.uri.slice(dir.length)),
+        }
+      }),
     ])
   }
   if (!slug && !uri) return text("Pass a skill slug or upstream URI", true)
@@ -426,36 +430,40 @@ async function catalog(
   skills: ReachableSkill[],
   full = false
 ): Promise<Tool[]> {
-  const results = await Promise.allSettled(
-    access.links
-      .filter((l) => l.conn.status === "connected")
-      .map(async (link) =>
-        (await upstreamTools(link))
-          .filter((t) => allowed(link.allowedTools, t.name))
-          .map(
-            (t): Tool => ({
-              ...t,
-              // Tells the agent up front, so it can warn the person or plan around the wait.
-              ...(rulesFor(link.conn).some((rule) => rule.tool === t.name) && {
-                description:
-                  `[Needs approval in keyhall: this tool can require admin approval.] ${t.description ?? ""}`.trim(),
-              }),
-              name: full
-                ? `${link.prefix}${t.name}`
-                : exposedName(link.prefix, t.name),
-            })
-          )
-      )
-  )
+  const [results, federatedSkills] = await Promise.all([
+    Promise.allSettled(
+      access.links
+        .filter((l) => l.conn.status === "connected")
+        .map(async (link) =>
+          (await upstreamTools(link))
+            .filter((t) => allowed(link.allowedTools, t.name))
+            .map(
+              (t): Tool => ({
+                ...t,
+                // Tells the agent up front, so it can warn the person or plan around the wait.
+                ...(rulesFor(link.conn).some(
+                  (rule) => rule.tool === t.name
+                ) && {
+                  description:
+                    `[Needs approval in keyhall: this tool can require admin approval.] ${t.description ?? ""}`.trim(),
+                }),
+                name: full
+                  ? `${link.prefix}${t.name}`
+                  : exposedName(link.prefix, t.name),
+              })
+            )
+        )
+    ),
+    skills.length
+      ? Promise.resolve([])
+      : listFederatedSkills(federationLinks(access.links)),
+  ])
   const tools: Tool[] = []
   if (agentSecrets.length)
     tools.push(
       ...secretTools(new Set(agentSecrets.map((r) => r.project.id)).size > 1)
     )
-  if (
-    skills.length ||
-    (await listFederatedSkills(federationLinks(access.links))).length
-  )
+  if (skills.length || federatedSkills.length)
     tools.push(...skillTools(isMultiProjectTarget(access.target)))
   for (const r of results) {
     if (r.status === "fulfilled") tools.push(...r.value)

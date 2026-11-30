@@ -239,7 +239,12 @@ export function federatedSkillFile(
   file: string
 ): string | undefined {
   const invalid = file.split("/").some((segment) => {
-    const decoded = decodeURIComponent(segment)
+    let decoded: string
+    try {
+      decoded = decodeURIComponent(segment)
+    } catch {
+      return true
+    }
     return (
       !decoded || decoded === "." || decoded === ".." || /[/\\?#]/.test(decoded)
     )

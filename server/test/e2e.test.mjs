@@ -2858,6 +2858,12 @@ describe("keyhall", () => {
       source: "upstream",
       connection: remoteSource.slug,
     })
+    const badPercent = await rpc("tools/call", {
+      name: "keyhall__get_skill",
+      arguments: { uri, file: "100%.md" },
+    })
+    assert.equal(badPercent.isError, true)
+    assert.match(badPercent.content[0].text, /relative path/i)
     await rpc("resources/list")
     assert.deepEqual(federationLists, { skills: 2, resources: 2 })
     const updated = await call(`/api/admin/connections/${remoteSource.id}`, {
@@ -2906,6 +2912,9 @@ describe("keyhall", () => {
         -32602
       )
     }
+    const scopedTools = (await mcp(scoped, "tools/list")).result.tools
+    assert.match(scopedTools[0].description, /keyhall__list_skills/)
+    assert.deepEqual(federationLists, { skills: 4, resources: 4 })
     const search = await mcp(scoped, "tools/call", {
       name: "search",
       arguments: { query: "skills" },
