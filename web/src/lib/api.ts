@@ -79,6 +79,25 @@ export type Catalog = {
   native: Record<string, NativeSpec>
 }
 
+export const approvalOperators = [
+  "exists",
+  "eq",
+  "neq",
+  "contains",
+  "regex",
+  "gt",
+  "lt",
+] as const
+export type ApprovalOperator = (typeof approvalOperators)[number]
+export type ApprovalRule = {
+  tool: string
+  when?: {
+    path: string
+    op: ApprovalOperator
+    value?: string | number | boolean
+  }[]
+}
+
 export type Connection = {
   id: string
   projectId: string
@@ -123,6 +142,7 @@ export type Connection = {
   lastError: string | null
   // Tools that wait for an admin's approval on each call.
   approvalTools: string[]
+  approvalRules: ApprovalRule[]
 }
 
 export type Scope = {
@@ -233,6 +253,7 @@ export type Token = {
   // "code": the client sees search and execute (Code Mode); "tools": every tool.
   mode: "tools" | "code"
   rateLimitPerMin?: number | null
+  approvalElicitation?: boolean
   expiresAt: string | null
   lastRequest: string | null
   createdAt: string

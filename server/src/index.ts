@@ -11,7 +11,7 @@ import { assertEncryptionKey } from "./crypto.js"
 import { runMigrations } from "./db/migrate.js"
 import { startAuditMaintenance } from "./mcp/audit.js"
 import { handleMcp } from "./mcp/gateway.js"
-import { notifications } from "./notifications.js"
+import { notifications, notificationWebhooks } from "./notifications.js"
 import { admin } from "./routes/admin.js"
 import { adminAudit } from "./routes/admin-audit.js"
 import { adminSecrets } from "./routes/admin-secrets.js"
@@ -47,6 +47,7 @@ app.route("/api/admin/skills", adminSkills)
 app.route("/api/admin/members", adminTeam)
 app.route("/api/admin/approvals", approvals)
 app.route("/api/admin/notifications", notifications)
+app.route("/api/webhooks", notificationWebhooks)
 app.route("/api/admin", admin)
 app.route("/api/setup", setup)
 // Team: invitation links (public) and the member's own side of the panel.

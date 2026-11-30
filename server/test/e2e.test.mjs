@@ -9,8 +9,11 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { after, before, describe, test } from "node:test"
 import { fileURLToPath } from "node:url"
+import { Client } from "@modelcontextprotocol/sdk/client/index.js"
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js"
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js"
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js"
+import { ElicitRequestSchema } from "@modelcontextprotocol/sdk/types.js"
 
 const serverDir = fileURLToPath(new URL("..", import.meta.url))
 const fixture = fileURLToPath(new URL("fixtures/echo-mcp.mjs", import.meta.url))
@@ -230,7 +233,7 @@ const rawGet = (path, token) =>
 const waitFor = async (check, what, ms = 15_000) => {
   const end = Date.now() + ms
   while (Date.now() < end) {
-    const value = check()
+    const value = await check()
     if (value) return value
     await new Promise((r) => setTimeout(r, 100))
   }
@@ -893,6 +896,169 @@ describe("keyhall", () => {
     assert.equal((await echo("d")).result.content[0].text, "d")
   })
 
+  test("approval rules match typed arguments and combine conditions", async () => {
+    const setRules = (rules) =>
+      call(`/api/admin/approvals/rules/${ids.stdio}`, {
+        method: "PUT",
+        admin: true,
+        body: { rules },
+      })
+    const rules = [
+      {
+        tool: "echo",
+        when: [
+          { path: "text", op: "eq", value: "prod" },
+          { path: "policy.enabled", op: "eq", value: true },
+          { path: "policy.labels", op: "contains", value: "deploy" },
+          { path: "policy.labels.0", op: "regex", value: "^dep" },
+        ],
+      },
+    ]
+    assert.equal((await setRules(rules)).status, 204)
+    const invoke = (text, policy) =>
+      mcp(tokens.project, "tools/call", {
+        name: "echo__echo",
+        arguments: { text, policy },
+      })
+    try {
+      const policy = { enabled: true, labels: ["deploy"] }
+      assert.equal(
+        (await invoke("staging", policy)).result.content[0].text,
+        "staging"
+      )
+      assert.equal(
+        (await invoke("prod", { ...policy, enabled: "true" })).result.content[0]
+          .text,
+        "prod"
+      )
+      assert.equal((await invoke("prod")).result.content[0].text, "prod")
+      const live = invoke("prod", policy)
+      const pending = await waitFor(async () => {
+        const list = await call("/api/admin/approvals", { admin: true })
+        return list.json.find(
+          (a) => a.status === "pending" && a.args?.text === "prod"
+        )
+      }, "conditional approval")
+      assert.equal(
+        (
+          await call(`/api/admin/approvals/${pending.id}/approve`, {
+            method: "POST",
+            admin: true,
+          })
+        ).status,
+        204
+      )
+      assert.equal((await live).result.content[0].text, "prod")
+      assert.equal(
+        (
+          await setRules([
+            { tool: "echo", when: [{ path: "text", op: "regex", value: "[" }] },
+          ])
+        ).status,
+        400
+      )
+    } finally {
+      await setRules([])
+    }
+  })
+
+  test("MCP Elicitation delegates only to authorized tokens and falls back on error", async () => {
+    const created = await call("/api/admin/tokens", {
+      method: "POST",
+      admin: true,
+      body: {
+        name: "approval client",
+        target: { kind: "project", id: "prj-default" },
+      },
+    })
+    assert.equal(created.status, 201, created.text)
+    const { id, key } = created.json
+    const grant = (approvalElicitation) =>
+      call(`/api/admin/tokens/${id}`, {
+        method: "PATCH",
+        admin: true,
+        body: { approvalElicitation },
+      })
+    const setTools = (tools) =>
+      call(`/api/admin/approvals/rules/${ids.stdio}`, {
+        method: "PUT",
+        admin: true,
+        body: { tools },
+      })
+    assert.equal((await setTools(["echo"])).status, 204)
+    const url = new URL(`${base}/mcp`)
+    let action = "accept"
+    const prompts = []
+    const open = async () => {
+      const client = new Client(
+        { name: "approval-test", version: "1" },
+        { capabilities: { elicitation: { form: {} } } }
+      )
+      client.setRequestHandler(ElicitRequestSchema, async (req) => {
+        prompts.push(req.params.message)
+        if (action === "error") throw new Error("client unavailable")
+        return { action }
+      })
+      const transport = new StreamableHTTPClientTransport(url, {
+        requestInit: { headers: { authorization: `Bearer ${key}` } },
+      })
+      await client.connect(transport)
+      return { client, transport }
+    }
+    const invoke = (client, text) =>
+      client.callTool({ name: "echo__echo", arguments: { text } })
+    let session
+    try {
+      session = await open()
+      assert.equal(session.transport.sessionId, undefined)
+      assert.match(
+        (await invoke(session.client, "untrusted client")).content[0].text,
+        /waiting for an admin/
+      )
+      assert.deepEqual(prompts, [])
+      await session.client.close()
+      assert.equal((await grant(true)).status, 204)
+      session = await open()
+      assert.ok(session.transport.sessionId)
+      assert.equal(
+        (await invoke(session.client, "elicit accept")).content[0].text,
+        "elicit accept"
+      )
+      assert.match(prompts[0], /echo__echo.*Echo[\s\S]*elicit accept/i)
+      const history = await call("/api/admin/approvals", { admin: true })
+      const used = history.json.find((row) => row.args.text === "elicit accept")
+      assert.equal(used.status, "used")
+      assert.equal(used.decidedBy, "mcp-elicitation")
+      for (const refusal of ["decline", "cancel"]) {
+        action = refusal
+        assert.match(
+          (await invoke(session.client, `elicit ${refusal}`)).content[0].text,
+          /denied/
+        )
+      }
+      action = "error"
+      assert.match(
+        (await invoke(session.client, "elicit fallback")).content[0].text,
+        /waiting for an admin/
+      )
+      const reused = await call("/mcp", {
+        method: "POST",
+        token: tokens.project,
+        headers: {
+          accept: "application/json, text/event-stream",
+          "mcp-session-id": session.transport.sessionId,
+        },
+        body: { jsonrpc: "2.0", id: 1, method: "tools/list" },
+      })
+      assert.equal(reused.status, 404)
+      await session.transport.terminateSession()
+    } finally {
+      await session?.client.close()
+      await setTools([])
+      await call(`/api/admin/tokens/${id}`, { method: "DELETE", admin: true })
+    }
+  })
+
   test("approval requests notify the admin's channels", async () => {
     const hookBase = `http://127.0.0.1:${hookServer.address().port}`
     const channel = (body) =>
@@ -1013,6 +1179,150 @@ describe("keyhall", () => {
         method: "DELETE",
         admin: true,
       })
+  })
+
+  test("Telegram and Slack approval callbacks authenticate and decide pending calls once", async () => {
+    const hookBase = `http://127.0.0.1:${hookServer.address().port}`
+    const channel = (body) =>
+      call("/api/admin/notifications", { method: "POST", admin: true, body })
+    const setTools = (tools) =>
+      call(`/api/admin/approvals/rules/${ids.stdio}`, {
+        method: "PUT",
+        admin: true,
+        body: { tools },
+      })
+    const telegram = await channel({
+      name: "Telegram actions",
+      kind: "telegram",
+      fields: {
+        botToken: "123:actions",
+        chatId: "42",
+        signingSecret: "tg-test",
+      },
+    })
+    const slack = await channel({
+      name: "Slack actions",
+      kind: "slack",
+      fields: { webhookUrl: `${hookBase}/slack`, signingSecret: "slack-test" },
+    })
+    const simple = await channel({
+      name: "Slack link",
+      kind: "slack",
+      fields: { webhookUrl: `${hookBase}/simple-slack` },
+    })
+    for (const res of [telegram, slack, simple])
+      assert.equal(res.status, 201, res.text)
+    assert.equal(telegram.json.fields.signingSecret, "")
+    const invoke = (text) =>
+      mcp(tokens.project, "tools/call", {
+        name: "echo__echo",
+        arguments: { text },
+      })
+    assert.equal((await setTools(["echo"])).status, 204)
+    try {
+      hooks.length = 0
+      const tgCall = invoke("allow via Telegram")
+      const tgMessage = await waitFor(
+        () => hooks.find((h) => h.url === "/tg/bot123:actions/sendMessage"),
+        "Telegram buttons"
+      )
+      const [approve, deny] = JSON.parse(tgMessage.body).reply_markup
+        .inline_keyboard[0]
+      assert.ok(Buffer.byteLength(approve.callback_data) <= 64)
+      const telegramCallback = (data, secret = "tg-test", chatId = 42) =>
+        call(new URL(telegram.json.webhookUrl).pathname, {
+          method: "POST",
+          headers: { "x-telegram-bot-api-secret-token": secret },
+          body: {
+            callback_query: {
+              id: "callback",
+              from: { id: 17 },
+              data,
+              message: { message_id: 25, chat: { id: chatId } },
+            },
+          },
+        })
+      assert.equal(
+        (await telegramCallback(approve.callback_data, "invalid")).status,
+        401
+      )
+      assert.equal(
+        (await telegramCallback(approve.callback_data, "tg-test", 41)).status,
+        403
+      )
+      assert.equal(
+        (await telegramCallback(`!${approve.callback_data}`)).status,
+        403
+      )
+      assert.equal((await telegramCallback(approve.callback_data)).status, 200)
+      assert.equal((await tgCall).result.content[0].text, "allow via Telegram")
+      assert.equal((await telegramCallback(deny.callback_data)).status, 200)
+      await waitFor(
+        () => hooks.some((h) => h.url.endsWith("/editMessageReplyMarkup")),
+        "Telegram removes buttons"
+      )
+      const plain = await waitFor(
+        () => hooks.find((h) => h.url === "/simple-slack"),
+        "Slack fallback"
+      )
+      assert.equal(JSON.parse(plain.body).blocks, undefined)
+      assert.match(JSON.parse(plain.body).text, /#approvals/)
+
+      hooks.length = 0
+      const slackCall = invoke("deny via Slack")
+      const slackMessage = await waitFor(
+        () => hooks.find((h) => h.url === "/slack"),
+        "Slack buttons"
+      )
+      const [slackApprove, slackDeny] = JSON.parse(slackMessage.body).blocks[1]
+        .elements
+      const slackCallback = (button, offset = 0, secret = "slack-test") => {
+        const timestamp = String(Math.floor(Date.now() / 1000) + offset)
+        const body = new URLSearchParams({
+          payload: JSON.stringify({
+            type: "block_actions",
+            user: { id: "U123" },
+            actions: [button],
+          }),
+        }).toString()
+        const signature = `v0=${createHmac("sha256", secret).update(`v0:${timestamp}:${body}`).digest("hex")}`
+        return fetch(slack.json.webhookUrl, {
+          method: "POST",
+          headers: {
+            "content-type": "application/x-www-form-urlencoded",
+            "x-slack-request-timestamp": timestamp,
+            "x-slack-signature": signature,
+          },
+          body,
+        })
+      }
+      assert.equal((await slackCallback(slackDeny, 0, "invalid")).status, 401)
+      assert.equal((await slackCallback(slackDeny, -301)).status, 401)
+      assert.equal(
+        (await slackCallback({ ...slackDeny, value: slackApprove.value }))
+          .status,
+        403
+      )
+      assert.equal((await slackCallback(slackDeny)).status, 200)
+      assert.match((await slackCall).result.content[0].text, /denied/)
+      assert.equal((await slackCallback(slackApprove)).status, 200)
+      const history = (await call("/api/admin/approvals", { admin: true })).json
+      for (const [text, status, by] of [
+        ["allow via Telegram", "used", "telegram:17"],
+        ["deny via Slack", "denied", "slack:U123"],
+      ]) {
+        const row = history.find((row) => row.args.text === text)
+        assert.equal(row.status, status)
+        assert.equal(row.decidedBy, by)
+      }
+    } finally {
+      await setTools([])
+      for (const ch of [telegram, slack, simple])
+        await call(`/api/admin/notifications/${ch.json.id}`, {
+          method: "DELETE",
+          admin: true,
+        })
+    }
   })
 
   test("team: an invited member reaches only what was granted", async () => {

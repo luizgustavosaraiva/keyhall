@@ -1,20 +1,28 @@
-import { createHash } from "node:crypto"
+import { AsyncLocalStorage } from "node:async_hooks"
+import { createHash, randomUUID } from "node:crypto"
 import { Server } from "@modelcontextprotocol/sdk/server/index.js"
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js"
 import {
   CallToolRequestSchema,
   type CallToolResult,
   ErrorCode,
+  InitializeRequestSchema,
   ListResourcesRequestSchema,
   ListToolsRequestSchema,
   McpError,
   ReadResourceRequestSchema,
+  type RequestId,
   type Tool,
 } from "@modelcontextprotocol/sdk/types.js"
 import * as z from "zod"
-import type { Access, Link, ToolMode } from "../access.js"
+import type { Access, Link } from "../access.js"
 import { callOperation, operations } from "../api/openapi.js"
-import { needsApproval, requestApproval } from "../approvals.js"
+import { needsApproval, rulesFor } from "../approval-rules.js"
+import {
+  type Outcome,
+  recordElicitedApproval,
+  requestApproval,
+} from "../approvals.js"
 import { callNativeTool, nativeTools } from "../native/index.js"
 import {
   currentValue,
@@ -23,6 +31,7 @@ import {
   type Reachable,
   reachableSecrets,
 } from "../secrets/store.js"
+import { approvalTiming } from "../settings.js"
 import {
   buildMcpSkillEntry,
   inferMimeType,
@@ -336,9 +345,9 @@ async function catalog(
             (t): Tool => ({
               ...t,
               // Tells the agent up front, so it can warn the person or plan around the wait.
-              ...(needsApproval(link, t.name) && {
+              ...(rulesFor(link.conn).some((rule) => rule.tool === t.name) && {
                 description:
-                  `[Needs approval in keyhall: each call waits for an admin.] ${t.description ?? ""}`.trim(),
+                  `[Needs approval in keyhall: this tool can require admin approval.] ${t.description ?? ""}`.trim(),
               }),
               name: full
                 ? `${link.prefix}${t.name}`
@@ -361,14 +370,60 @@ async function catalog(
   return tools
 }
 
+type ToolCallOptions = {
+  server: Server
+  requestId: RequestId
+  signal: AbortSignal
+  nested?: boolean
+}
+
+async function elicitApproval(
+  access: Access,
+  link: Link,
+  tool: string,
+  name: string,
+  args: unknown,
+  { server, requestId, signal }: ToolCallOptions,
+  deadline: number
+): Promise<Outcome | undefined> {
+  const remaining = deadline - Date.now()
+  if (
+    remaining <= 0 ||
+    !access.token.approvalElicitation ||
+    !server.getClientCapabilities()?.elicitation?.form
+  )
+    return undefined
+  const summary = JSON.stringify(args ?? {}, null, 2)
+  let accepted: boolean
+  try {
+    const result = await server.elicitInput(
+      {
+        mode: "form",
+        message: `Approve ${name} on ${link.conn.name}?\n\n${summary.length > 1500 ? `${summary.slice(0, 1500)}…` : summary}`,
+        requestedSchema: { type: "object", properties: {} },
+      },
+      { relatedRequestId: requestId, signal, timeout: remaining }
+    )
+    accepted = result.action === "accept"
+  } catch {
+    if (!signal.aborted) return undefined
+    accepted = false
+  }
+  if (!accepted || signal.aborted)
+    return { status: "denied", by: "mcp-elicitation" }
+  recordElicitedApproval(access, link, tool, name, args)
+  return { status: "approved" }
+}
+
 async function callTool(
   access: Access,
   agentSecrets: Reachable[],
   skills: ReachableSkill[],
   name: string,
   args: Record<string, unknown> | undefined,
-  nested = false
+  options: ToolCallOptions
 ): Promise<CallToolResult> {
+  const { nested = false } = options
   // A prefix ends in "__", so only one reachable connection matches.
   const link = access.links.find((l) => name.startsWith(l.prefix))
   const mode =
@@ -381,7 +436,16 @@ async function callTool(
     access,
     { tool: name, mode, link, nested, args: nested ? undefined : args },
     (report) =>
-      invokeTool(access, agentSecrets, skills, name, args, link, report)
+      invokeTool(
+        access,
+        agentSecrets,
+        skills,
+        name,
+        args,
+        link,
+        report,
+        options
+      )
   )
 }
 
@@ -392,7 +456,8 @@ async function invokeTool(
   name: string,
   args: Record<string, unknown> | undefined,
   link: Link | undefined,
-  report: (status: "denied" | "error", message: string) => void
+  report: (status: "denied" | "error", message: string) => void,
+  options: ToolCallOptions
 ): Promise<CallToolResult> {
   function deny() {
     report("denied", "Tool not allowed")
@@ -422,8 +487,18 @@ async function invokeTool(
     if (match) tool = match.name
   }
   if (!allowed(link.allowedTools, tool)) return deny()
-  if (needsApproval(link, tool)) {
-    const outcome = await requestApproval(access, link, tool, name, args)
+  if (needsApproval(link.conn, tool, args)) {
+    const deadline = Date.now() + approvalTiming().waitSeconds * 1000
+    const outcome =
+      (await elicitApproval(
+        access,
+        link,
+        tool,
+        name,
+        args,
+        options,
+        deadline
+      )) ?? (await requestApproval(access, link, tool, name, args, deadline))
     if (outcome.status === "denied") {
       report("denied", "Admin denied the call")
       return {
@@ -466,14 +541,23 @@ async function invokeTool(
   )
 }
 
-function registerSkillHandlers(
-  server: Server,
-  access: Access,
-  skills: ReachableSkill[],
-  multi: boolean
-) {
-  server.setRequestHandler(ListSkillsRequestSchema, (req) =>
-    auditMcp(
+type RequestContext = {
+  access: Access
+  agentSecrets: Reachable[]
+  skills: ReachableSkill[]
+}
+const requestContext = new AsyncLocalStorage<RequestContext>()
+function currentRequest() {
+  const context = requestContext.getStore()
+  if (!context) throw new Error("Missing MCP request context")
+  return context
+}
+
+function registerSkillHandlers(server: Server) {
+  server.setRequestHandler(ListSkillsRequestSchema, (req) => {
+    const { access, skills } = currentRequest()
+    const multi = isMultiProjectTarget(access.target)
+    return auditMcp(
       access,
       { tool: req.method, mode: "skills", args: req.params },
       () => {
@@ -490,10 +574,12 @@ function registerSkillHandlers(
         }
       }
     )
-  )
+  })
 
-  server.setRequestHandler(GetSkillRequestSchema, (req) =>
-    auditMcp(
+  server.setRequestHandler(GetSkillRequestSchema, (req) => {
+    const { access, skills } = currentRequest()
+    const multi = isMultiProjectTarget(access.target)
+    return auditMcp(
       access,
       { tool: req.method, mode: "skills", args: req.params },
       () => {
@@ -518,10 +604,12 @@ function registerSkillHandlers(
         }
       }
     )
-  )
+  })
 
-  server.setRequestHandler(ListResourcesRequestSchema, (req) =>
-    auditMcp(
+  server.setRequestHandler(ListResourcesRequestSchema, (req) => {
+    const { access, skills } = currentRequest()
+    const multi = isMultiProjectTarget(access.target)
+    return auditMcp(
       access,
       { tool: req.method, mode: "skills", args: req.params },
       () => {
@@ -551,10 +639,12 @@ function registerSkillHandlers(
         }
       }
     )
-  )
+  })
 
-  server.setRequestHandler(ReadResourceRequestSchema, (req) =>
-    auditMcp(
+  server.setRequestHandler(ReadResourceRequestSchema, (req) => {
+    const { access, skills } = currentRequest()
+    const multi = isMultiProjectTarget(access.target)
+    return auditMcp(
       access,
       { tool: req.method, mode: "skills", args: req.params },
       () => {
@@ -573,10 +663,12 @@ function registerSkillHandlers(
         }
       }
     )
-  )
+  })
 
-  server.setRequestHandler(ReadResourceDirectoryRequestSchema, (req) =>
-    auditMcp(
+  server.setRequestHandler(ReadResourceDirectoryRequestSchema, (req) => {
+    const { access, skills } = currentRequest()
+    const multi = isMultiProjectTarget(access.target)
+    return auditMcp(
       access,
       { tool: req.method, mode: "skills", args: req.params },
       () => {
@@ -597,15 +689,10 @@ function registerSkillHandlers(
         }
       }
     )
-  )
+  })
 }
 
-function buildServer(
-  access: Access,
-  agentSecrets: Reachable[],
-  skills: ReachableSkill[],
-  mode: ToolMode
-) {
+function buildServer() {
   const server = new Server(
     { name: "keyhall", version: "0.3.1" },
     {
@@ -621,64 +708,139 @@ function buildServer(
     }
   )
 
-  registerSkillHandlers(
-    server,
-    access,
-    skills,
-    isMultiProjectTarget(access.target)
-  )
+  registerSkillHandlers(server)
 
-  if (mode === "code") {
-    const ctx = {
+  function codeContext(
+    { access, agentSecrets, skills }: RequestContext,
+    options?: ToolCallOptions
+  ) {
+    return {
       catalog: () => catalog(access, agentSecrets, skills, true),
-      call: (name: string, args: Record<string, unknown> | undefined) =>
-        callTool(access, agentSecrets, skills, name, args, true),
+      call: (name: string, args: Record<string, unknown> | undefined) => {
+        if (!options) throw new Error("Missing Code Mode request options")
+        return callTool(access, agentSecrets, skills, name, args, {
+          ...options,
+          nested: true,
+        })
+      },
       connections: access.links
         .filter((l) => l.conn.status === "connected")
         .map((l) => ({ prefix: l.prefix, name: l.conn.name })),
       secrets: agentSecrets.length > 0,
       skills: skills.length > 0,
     }
-    server.setRequestHandler(ListToolsRequestSchema, async () => ({
-      tools: codeModeTools(ctx),
-    }))
-    server.setRequestHandler(CallToolRequestSchema, (req) =>
-      auditTool(
-        access,
-        { tool: req.params.name, mode: "code", args: req.params.arguments },
-        () => callCodeMode(ctx, req.params.name, req.params.arguments)
-      )
-    )
-    return server
   }
 
-  server.setRequestHandler(ListToolsRequestSchema, async () => ({
-    tools: await catalog(access, agentSecrets, skills),
-  }))
-  server.setRequestHandler(CallToolRequestSchema, (req) =>
-    callTool(
-      access,
-      agentSecrets,
-      skills,
-      req.params.name,
-      req.params.arguments
-    )
+  server.setRequestHandler(ListToolsRequestSchema, async () => {
+    const context = currentRequest()
+    const { access, agentSecrets, skills } = context
+    return {
+      tools:
+        access.mode === "code"
+          ? codeModeTools(codeContext(context))
+          : await catalog(access, agentSecrets, skills),
+    }
+  })
+  server.setRequestHandler(
+    CallToolRequestSchema,
+    (req, { requestId, signal }) => {
+      const context = currentRequest()
+      const { access, agentSecrets, skills } = context
+      const { name, arguments: args } = req.params
+      const options = { server, requestId, signal }
+      if (access.mode === "code")
+        return auditTool(access, { tool: name, mode: "code", args }, () =>
+          callCodeMode(codeContext(context, options), name, args)
+        )
+      return callTool(access, agentSecrets, skills, name, args, options)
+    }
   )
   return server
 }
 
-// Stateless mode: one server and one transport per request, as in the SDK's official example.
+// Only explicitly delegated clients need bidirectional sessions. Tool access still comes from
+// the freshly verified token on every HTTP request, including within an established session.
+const SESSION_IDLE_MS = 15 * 60_000
+const SESSION_LIMIT = 256
+const sessions = new Map<
+  string,
+  {
+    tokenId: string
+    path: string
+    transport: WebStandardStreamableHTTPServerTransport
+    touched: number
+  }
+>()
+setInterval(() => {
+  for (const [id, session] of sessions) {
+    if (Date.now() - session.touched < SESSION_IDLE_MS) continue
+    sessions.delete(id)
+    void session.transport.close()
+  }
+}, 60_000).unref()
+
 export async function handleMcp(access: Access, req: Request) {
+  const id = req.headers.get("mcp-session-id")
+  const path = new URL(req.url).pathname
+  let transport: WebStandardStreamableHTTPServerTransport
+  let parsedBody: unknown
+  if (id) {
+    const session = sessions.get(id)
+    if (
+      !access.token.approvalElicitation ||
+      !session ||
+      session.tokenId !== access.token.id ||
+      session.path !== path ||
+      Date.now() - session.touched >= SESSION_IDLE_MS
+    )
+      return Response.json(
+        {
+          jsonrpc: "2.0",
+          error: { code: -32001, message: "Session not found" },
+          id: null,
+        },
+        { status: 404 }
+      )
+    session.touched = Date.now()
+    transport = session.transport
+  } else {
+    if (
+      access.token.approvalElicitation &&
+      req.method === "POST" &&
+      sessions.size < SESSION_LIMIT
+    )
+      parsedBody = await req
+        .clone()
+        .json()
+        .catch(() => undefined)
+    const init = InitializeRequestSchema.safeParse(parsedBody)
+    const sessionId =
+      init.success && init.data.params.capabilities.elicitation?.form
+        ? randomUUID()
+        : undefined
+    transport = new WebStandardStreamableHTTPServerTransport({
+      sessionIdGenerator: sessionId ? () => sessionId : undefined,
+      enableJsonResponse: !sessionId,
+      onsessioninitialized: (id) => {
+        sessions.set(id, {
+          tokenId: access.token.id,
+          path,
+          transport,
+          touched: Date.now(),
+        })
+      },
+      onsessionclosed: (id) => {
+        sessions.delete(id)
+      },
+    })
+    await buildServer().connect(transport)
+  }
   const [allSecrets, skills] = await Promise.all([
     reachableSecrets(access.target),
     reachableSkills(access.target),
   ])
   const agentSecrets = allSecrets.filter((r) => r.secret.agentAccess)
-  const server = buildServer(access, agentSecrets, skills, access.mode)
-  const transport = new WebStandardStreamableHTTPServerTransport({
-    sessionIdGenerator: undefined,
-    enableJsonResponse: true,
-  })
-  await server.connect(transport)
-  return transport.handleRequest(req)
+  return requestContext.run({ access, agentSecrets, skills }, () =>
+    transport.handleRequest(req, { parsedBody })
+  )
 }

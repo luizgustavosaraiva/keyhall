@@ -1,7 +1,10 @@
 import { createHmac, randomUUID } from "node:crypto"
 import { eq } from "drizzle-orm"
 import { Hono } from "hono"
+import { bodyLimit } from "hono/body-limit"
 import * as z from "zod"
+import { sameSecret, signAction, verifyAction } from "./approval-actions.js"
+import { decideApproval } from "./approval-decisions.js"
 import { decrypt, encrypt } from "./crypto.js"
 import { db } from "./db/index.js"
 import { notificationChannel } from "./db/schema.js"
@@ -14,10 +17,17 @@ import { type AdminEnv, requireAdmin } from "./routes/middleware.js"
 type Field = { name: string; secret?: boolean; optional?: boolean }
 
 export const KINDS = {
-  telegram: [{ name: "botToken", secret: true }, { name: "chatId" }],
+  telegram: [
+    { name: "botToken", secret: true },
+    { name: "chatId" },
+    { name: "signingSecret", secret: true, optional: true },
+  ],
   ntfy: [{ name: "url" }, { name: "token", secret: true, optional: true }],
   discord: [{ name: "webhookUrl", secret: true }],
-  slack: [{ name: "webhookUrl", secret: true }],
+  slack: [
+    { name: "webhookUrl", secret: true },
+    { name: "signingSecret", secret: true, optional: true },
+  ],
   webhook: [{ name: "url" }, { name: "secret", secret: true, optional: true }],
 } satisfies Record<string, Field[]>
 
@@ -75,22 +85,46 @@ const json = (body: unknown): RequestInit => ({
   body: JSON.stringify(body),
 })
 
+const telegramApi = (token: string) =>
+  `${process.env.KEYHALL_TELEGRAM_API ?? "https://api.telegram.org"}/bot${token}`
+
+function approvalButtons(channelId: string, event: ApprovalEvent) {
+  return (["approve", "deny"] as const).map((decision) => ({
+    decision,
+    text: decision === "approve" ? "Approve" : "Deny",
+    value: signAction(channelId, event.id, decision, event.expiresAt),
+  }))
+}
+
 async function deliver(
-  kind: Kind,
+  channel: Channel,
   config: Config,
   event: ApprovalEvent,
   includeArgs: boolean
 ) {
   const { title, text } = message(event, includeArgs)
-  switch (kind) {
+  const buttons =
+    config.signingSecret && event.id !== "test"
+      ? approvalButtons(channel.id, event)
+      : undefined
+  switch (channel.kind) {
     case "telegram": {
-      const api = process.env.KEYHALL_TELEGRAM_API ?? "https://api.telegram.org"
       return post(
-        `${api}/bot${config.botToken}/sendMessage`,
+        `${telegramApi(config.botToken)}/sendMessage`,
         json({
           chat_id: config.chatId,
           text: `${title}\n\n${text}`,
           disable_web_page_preview: true,
+          ...(buttons && {
+            reply_markup: {
+              inline_keyboard: [
+                buttons.map((button) => ({
+                  text: button.text,
+                  callback_data: button.value,
+                })),
+              ],
+            },
+          }),
         })
       )
     }
@@ -107,7 +141,32 @@ async function deliver(
     case "discord":
       return post(config.webhookUrl, json({ content: `**${title}**\n${text}` }))
     case "slack":
-      return post(config.webhookUrl, json({ text: `*${title}*\n${text}` }))
+      return post(
+        config.webhookUrl,
+        json({
+          text: `*${title}*\n${text}`,
+          ...(buttons && {
+            blocks: [
+              {
+                type: "section",
+                text: {
+                  type: "plain_text",
+                  text: `${title}\n\n${text}`.slice(0, 3000),
+                },
+              },
+              {
+                type: "actions",
+                elements: buttons.map((button) => ({
+                  type: "button",
+                  action_id: `keyhall_${button.decision}`,
+                  text: { type: "plain_text", text: button.text },
+                  value: button.value,
+                })),
+              },
+            ],
+          }),
+        })
+      )
     case "webhook": {
       // A stable shape for your own automation; signed when a secret is set.
       const body = JSON.stringify({
@@ -138,7 +197,7 @@ async function deliver(
 async function send(channel: Channel, event: ApprovalEvent) {
   try {
     await deliver(
-      channel.kind,
+      channel,
       decrypt<Config>(channel.configEnc) ?? {},
       event,
       channel.includeArgs
@@ -184,6 +243,10 @@ function publicChannel(ch: Channel) {
     secretsSet: (KINDS[ch.kind] as Field[])
       .filter((f) => f.secret && config[f.name])
       .map((f) => f.name),
+    webhookUrl:
+      ch.kind === "telegram" || ch.kind === "slack"
+        ? `${panelUrl()}/api/webhooks/${ch.kind}/${ch.id}`
+        : null,
     includeArgs: ch.includeArgs,
     enabled: ch.enabled,
     lastSentAt: ch.lastSentAt,
@@ -205,6 +268,12 @@ function configFor(kind: Kind, input: Config, previous: Config = {}) {
     if (/url$/i.test(f.name) && !httpUrl.safeParse(value).success)
       return { error: `${f.name} must be an http(s) URL` }
     config[f.name] = value
+  }
+  if (kind === "telegram" && config.signingSecret) {
+    if (!/^[A-Za-z0-9_-]{1,256}$/.test(config.signingSecret))
+      return { error: "Invalid Telegram webhook secret" }
+    if (!/^-?\d+$/.test(config.chatId))
+      return { error: "Inline actions require a numeric Telegram chat ID" }
   }
   return { config }
 }
@@ -305,4 +374,117 @@ export const notifications = new Hono<AdminEnv>()
     if (!ch) return c.json({ error: "channel not found" }, 404)
     const error = await send(ch, sample())
     return error ? c.json({ error }, 502) : c.body(null, 204)
+  })
+
+const telegramCallback = z.object({
+  callback_query: z.object({
+    id: z.string(),
+    from: z.object({ id: z.number().int() }),
+    data: z.string(),
+    message: z.object({
+      message_id: z.number().int(),
+      chat: z.object({ id: z.number().int() }),
+    }),
+  }),
+})
+const slackCallback = z.object({
+  type: z.literal("block_actions"),
+  user: z.object({ id: z.string().min(1).max(64) }),
+  actions: z.tuple([
+    z.object({
+      action_id: z.enum(["keyhall_approve", "keyhall_deny"]),
+      value: z.string(),
+    }),
+  ]),
+})
+
+async function callbackConfig(id: string, kind: "telegram" | "slack") {
+  const [channel] = await db
+    .select()
+    .from(notificationChannel)
+    .where(eq(notificationChannel.id, id))
+  if (channel?.kind === kind && channel.enabled)
+    return decrypt<Config>(channel.configEnc)
+}
+
+export const notificationWebhooks = new Hono()
+  .use(bodyLimit({ maxSize: 256 * 1024 }))
+  .post("/telegram/:channelId", async (c) => {
+    const id = c.req.param("channelId")
+    const config = await callbackConfig(id, "telegram")
+    if (
+      !config?.signingSecret ||
+      !sameSecret(
+        config.signingSecret,
+        c.req.header("X-Telegram-Bot-Api-Secret-Token") ?? ""
+      )
+    )
+      return c.body(null, 401)
+    const parsed = telegramCallback.safeParse(
+      await c.req.json().catch(() => null)
+    )
+    if (!parsed.success) return c.body(null, 400)
+    const query = parsed.data.callback_query
+    if (String(query.message.chat.id) !== config.chatId)
+      return c.body(null, 403)
+    const action = verifyAction(id, query.data)
+    if (!action) return c.body(null, 403)
+
+    const won = decideApproval(
+      action.id,
+      action.decision,
+      `telegram:${query.from.id}`
+    )
+    const api = telegramApi(config.botToken)
+    const text = won
+      ? action.decision === "approve"
+        ? "Approved"
+        : "Denied"
+      : "Already decided or expired"
+    // Telegram should get an acknowledgment even if removing the buttons fails.
+    void Promise.allSettled([
+      post(
+        `${api}/answerCallbackQuery`,
+        json({ callback_query_id: query.id, text })
+      ),
+      post(
+        `${api}/editMessageReplyMarkup`,
+        json({
+          chat_id: query.message.chat.id,
+          message_id: query.message.message_id,
+          reply_markup: { inline_keyboard: [] },
+        })
+      ),
+    ])
+    return c.body(null, 200)
+  })
+  .post("/slack/:channelId", async (c) => {
+    const id = c.req.param("channelId")
+    const config = await callbackConfig(id, "slack")
+    const timestamp = c.req.header("X-Slack-Request-Timestamp") ?? ""
+    if (
+      !config?.signingSecret ||
+      !/^\d{1,12}$/.test(timestamp) ||
+      Math.abs(Date.now() / 1000 - Number(timestamp)) > 300
+    )
+      return c.body(null, 401)
+    const body = await c.req.text()
+    const expected = `v0=${createHmac("sha256", config.signingSecret).update(`v0:${timestamp}:${body}`).digest("hex")}`
+    if (!sameSecret(expected, c.req.header("X-Slack-Signature") ?? ""))
+      return c.body(null, 401)
+    const raw = new URLSearchParams(body).get("payload")
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(raw ?? "null")
+    } catch {
+      return c.body(null, 400)
+    }
+    const callback = slackCallback.safeParse(parsed)
+    if (!callback.success) return c.body(null, 400)
+    const [button] = callback.data.actions
+    const action = verifyAction(id, button.value)
+    if (!action || button.action_id !== `keyhall_${action.decision}`)
+      return c.body(null, 403)
+    decideApproval(action.id, action.decision, `slack:${callback.data.user.id}`)
+    return c.body(null, 200)
   })

@@ -1,0 +1,1 @@
+ALTER TABLE `connection` ADD `approval_rules` text;

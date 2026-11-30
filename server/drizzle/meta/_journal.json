@@ -78,6 +78,13 @@
       "when": 1796005353734,
       "tag": "0010_tool_call",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "6",
+      "when": 1796042081411,
+      "tag": "0011_approval_rules",
+      "breakpoints": true
     }
   ]
 }

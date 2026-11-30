@@ -47,6 +47,10 @@ export function tokenRateLimit(metadata: unknown): number | null {
     : null
 }
 
+export const tokenCanElicit = (metadata: unknown) =>
+  (metadata as { approvalElicitation?: unknown } | null)
+    ?.approvalElicitation === true
+
 export type Access = {
   target: Target
   links: Link[]
@@ -58,6 +62,7 @@ export type Access = {
     userId: string
     email: string
     rateLimitPerMin: number | null
+    approvalElicitation: boolean
   }
 }
 
@@ -142,7 +147,7 @@ async function findTokenOwner(
   const target = await (owner.role === "admin"
     ? adminTarget(permissions)
     : memberTarget(userId, permissions))
-  return target && { target, email: owner.email }
+  return target && { target, email: owner.email, role: owner.role }
 }
 
 export async function linksFor(target: Target): Promise<Link[]> {
@@ -234,6 +239,8 @@ export async function resolveToken(key: string): Promise<Access | undefined> {
       userId: apiKey.referenceId,
       email: owner.email,
       rateLimitPerMin: tokenRateLimit(apiKey.metadata),
+      approvalElicitation:
+        owner.role === "admin" && tokenCanElicit(apiKey.metadata),
     },
   }
 }

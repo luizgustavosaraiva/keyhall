@@ -1,11 +1,12 @@
 import { createHash, randomUUID } from "node:crypto"
-import { EventEmitter } from "node:events"
 import { and, desc, eq, gt, inArray } from "drizzle-orm"
 import { Hono } from "hono"
 import * as z from "zod"
 import type { Access, Link } from "./access.js"
+import { decideApproval, decided } from "./approval-decisions.js"
+import { approvalRule } from "./approval-rules.js"
 import { db } from "./db/index.js"
-import { connection, project, toolApproval, user } from "./db/schema.js"
+import { connection, project, toolApproval } from "./db/schema.js"
 import { notifyApproval } from "./notifications.js"
 import { type AdminEnv, requireAdmin } from "./routes/middleware.js"
 import { APPROVAL_LIMITS, approvalTiming, writeSetting } from "./settings.js"
@@ -15,12 +16,6 @@ import { APPROVAL_LIMITS, approvalTiming, writeSetting } from "./settings.js"
 // told to repeat the same call later: the approval then holds for that exact call (same token,
 // tool and arguments) until it expires, once. Unattended runs never hang; they get a clear
 // "waiting for approval".
-
-const decided = new EventEmitter()
-decided.setMaxListeners(0)
-
-export const needsApproval = (link: Link, tool: string) =>
-  !!link.conn.approvalTools?.includes(tool)
 
 // Arguments as canonical JSON (sorted keys), so the same call gets the same key.
 function canonical(value: unknown): unknown {
@@ -56,7 +51,13 @@ function claim(id: string) {
   const res = db
     .update(toolApproval)
     .set({ status: "used" })
-    .where(and(eq(toolApproval.id, id), eq(toolApproval.status, "approved")))
+    .where(
+      and(
+        eq(toolApproval.id, id),
+        eq(toolApproval.status, "approved"),
+        gt(toolApproval.expiresAt, new Date())
+      )
+    )
     .run()
   return res.changes === 1
 }
@@ -66,12 +67,13 @@ export async function requestApproval(
   link: Link,
   tool: string,
   exposedName: string,
-  args: unknown
+  args: unknown,
+  deadline: number
 ): Promise<Outcome> {
   const callKey = callKeyOf(access.token.id, link.conn.id, tool, args)
   const timing = approvalTiming()
   const now = new Date()
-  const open = await db
+  const open = db
     .select()
     .from(toolApproval)
     .where(
@@ -82,15 +84,12 @@ export async function requestApproval(
       )
     )
     .orderBy(desc(toolApproval.createdAt))
+    .all()
   const approved = open.find((a) => a.status === "approved")
   if (approved && claim(approved.id)) return { status: "approved" }
   let pending = open.find((a) => a.status === "pending")
   if (!pending) {
-    const [owner] = await db
-      .select({ email: user.email })
-      .from(user)
-      .where(eq(user.id, access.token.userId))
-    ;[pending] = await db
+    pending = db
       .insert(toolApproval)
       .values({
         id: randomUUID(),
@@ -101,10 +100,11 @@ export async function requestApproval(
         callKey,
         tokenId: access.token.id,
         tokenName: access.token.name,
-        requestedBy: owner?.email ?? access.token.userId,
+        requestedBy: access.token.email,
         expiresAt: new Date(now.getTime() + timing.validMinutes * 60_000),
       })
       .returning()
+      .get()
     notifyApproval({
       id: pending.id,
       tool,
@@ -117,6 +117,8 @@ export async function requestApproval(
     })
   }
   const id = pending.id
+  const remaining = deadline - Date.now()
+  if (remaining <= 0) return { status: "pending", id }
   const decision = await new Promise<"approved" | "denied" | "timeout">(
     (resolve) => {
       const done = (d: "approved" | "denied" | "timeout") => {
@@ -124,7 +126,7 @@ export async function requestApproval(
         decided.off(id, done)
         resolve(d)
       }
-      const timer = setTimeout(() => done("timeout"), timing.waitSeconds * 1000)
+      const timer = setTimeout(() => done("timeout"), remaining)
       decided.on(id, done)
     }
   )
@@ -137,6 +139,35 @@ export async function requestApproval(
     return { status: "denied", by: row?.by ?? null }
   }
   return claim(id) ? { status: "approved" } : { status: "pending", id }
+}
+
+export function recordElicitedApproval(
+  access: Access,
+  link: Link,
+  tool: string,
+  exposedName: string,
+  args: unknown
+) {
+  const now = new Date()
+  db.insert(toolApproval)
+    .values({
+      id: randomUUID(),
+      connectionId: link.conn.id,
+      tool,
+      exposedName,
+      args: args ?? {},
+      callKey: callKeyOf(access.token.id, link.conn.id, tool, args),
+      tokenId: access.token.id,
+      tokenName: access.token.name,
+      requestedBy: access.token.email,
+      expiresAt: new Date(
+        now.getTime() + approvalTiming().validMinutes * 60_000
+      ),
+      status: "used",
+      decidedBy: "mcp-elicitation",
+      decidedAt: now,
+    })
+    .run()
 }
 
 const statusOf = (a: typeof toolApproval.$inferSelect) =>
@@ -179,25 +210,14 @@ export const approvals = new Hono<AdminEnv>()
     )
   })
   .post("/:id/:decision{approve|deny}", async (c) => {
-    const id = c.req.param("id")
-    const approve = c.req.param("decision") === "approve"
-    const res = db
-      .update(toolApproval)
-      .set({
-        status: approve ? "approved" : "denied",
-        decidedBy: c.get("session").user.email,
-        decidedAt: new Date(),
-      })
-      .where(
-        and(
-          eq(toolApproval.id, id),
-          eq(toolApproval.status, "pending"),
-          gt(toolApproval.expiresAt, new Date())
-        )
+    if (
+      !decideApproval(
+        c.req.param("id"),
+        c.req.param("decision") === "approve" ? "approve" : "deny",
+        c.get("session").user.email
       )
-      .run()
-    if (res.changes !== 1) return c.json({ error: "no longer pending" }, 409)
-    decided.emit(id, approve ? "approved" : "denied")
+    )
+      return c.json({ error: "no longer pending" }, 409)
     return c.body(null, 204)
   })
   // How long calls wait and approvals hold; the environment gives only the starting values.
@@ -220,14 +240,24 @@ export const approvals = new Hono<AdminEnv>()
   // Which tools of a connection need approval.
   .put("/rules/:connectionId", async (c) => {
     const input = z
-      .object({ tools: z.array(z.string().min(1)) })
+      .union([
+        z.object({ rules: z.array(approvalRule) }),
+        z.object({ tools: z.array(z.string().min(1)) }),
+      ])
       .safeParse(await c.req.json())
     if (!input.success)
       return c.json({ error: z.prettifyError(input.error) }, 400)
-    const tools = [...new Set(input.data.tools)]
+    const rules = "rules" in input.data ? input.data.rules : null
+    const tools = [
+      ...new Set(
+        "rules" in input.data
+          ? input.data.rules.map((rule) => rule.tool)
+          : input.data.tools
+      ),
+    ]
     const res = db
       .update(connection)
-      .set({ approvalTools: tools.length ? tools : null })
+      .set({ approvalTools: tools.length ? tools : null, approvalRules: rules })
       .where(eq(connection.id, c.req.param("connectionId")))
       .run()
     if (res.changes !== 1) return c.json({ error: "connection not found" }, 404)
