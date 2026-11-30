@@ -7,6 +7,7 @@ import {
   text,
   uniqueIndex,
 } from "drizzle-orm/sqlite-core"
+import type { ApprovalRule } from "../approval-rules.js"
 import { user } from "./auth-schema.js"
 
 const timestamps = {
@@ -89,9 +90,12 @@ export const connection = sqliteTable(
       native?: string
       features?: string[]
     }>(),
-    // Tools that wait for an admin's approval on each call (null = none).
+    // Legacy rules, used until the connection has been saved with conditional rules.
     approvalTools: text("approval_tools", { mode: "json" }).$type<
       string[] | null
+    >(),
+    approvalRules: text("approval_rules", { mode: "json" }).$type<
+      ApprovalRule[]
     >(),
     ...timestamps,
   },

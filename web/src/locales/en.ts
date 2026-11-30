@@ -215,7 +215,6 @@ export const en = {
   "tokens.rateLimit": "Limit/min",
   "tokens.rateLimitHint":
     "Leave blank to disable the per-token tool call limit.",
-  "tokens.editRateLimit": "Edit call limit",
   "tokens.rateLimitValue": "{count}/min",
   "nav.tokens": "Tokens",
 
@@ -624,6 +623,20 @@ export const en = {
   "tokens.levelMemberHint":
     "Everything shared with you in this organization, as it changes.",
   "tokens.targetMember": "My access",
+  "approvals.addCondition": "Add condition",
+  "approvals.conditionPath": "Argument path",
+  "approvals.conditionOperator": "Operator",
+  "approvals.conditionValue": "Value",
+  "approvals.everyCall": "Every call requires approval.",
+  "approvals.removeCondition": "Remove condition",
+  "approvals.removeRule": "Remove rule",
+  "approvals.op.exists": "Exists",
+  "approvals.op.eq": "Equals",
+  "approvals.op.neq": "Does not equal",
+  "approvals.op.contains": "Contains",
+  "approvals.op.regex": "Matches regex",
+  "approvals.op.gt": "Greater than",
+  "approvals.op.lt": "Less than",
   "approvals.approve": "Approve",
   "approvals.approved": "Approved",
   "approvals.deny": "Deny",
@@ -637,7 +650,7 @@ export const en = {
   "approvals.rulesCount": "{n} tools need approval",
   "approvals.rulesCount_one": "1 tool needs approval",
   "approvals.rulesDescription":
-    "Each call to a checked tool waits for an admin, whatever the token or member. Use it for what can't be undone or talks to the world: sending, deleting, paying, publishing.",
+    "Choose the tools that can require approval. When a rule has conditions, all must match the call arguments.",
   "approvals.rulesMenu": "Approval",
   "approvals.rulesNone": "No tool needs approval.",
   "approvals.rulesSaved": "Approval rules saved",
@@ -692,6 +705,16 @@ export const en = {
   "notify.kind.discord": "Discord",
   "notify.kind.slack": "Slack",
   "notify.kind.webhook": "Webhook",
+  "tokens.editSettings": "Edit token settings",
+  "tokens.approvalElicitation": "Delegate approval to the MCP client",
+  "tokens.approvalElicitationHelp":
+    "This token lets the MCP client approve its own calls. Enable only for a client you trust to ask an admin.",
+  "notify.field.signingSecret": "Signing secret",
+  "notify.callbackUrl": "Approval callback URL",
+  "notify.callbackTelegram":
+    "Register this URL and the same secret in Telegram setWebhook. Use a numeric chat ID.",
+  "notify.callbackSlack":
+    "Set this as the Interactivity Request URL for your Slack app and use its signing secret.",
   "notify.field.botToken": "Bot token",
   "notify.field.chatId": "Chat ID",
   "notify.field.url": "URL",

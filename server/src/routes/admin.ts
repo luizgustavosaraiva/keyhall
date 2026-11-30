@@ -3,8 +3,9 @@ import { UnauthorizedError } from "@modelcontextprotocol/sdk/client/auth.js"
 import { and, eq, inArray, isNull, ne, sql } from "drizzle-orm"
 import { Hono } from "hono"
 import * as z from "zod"
-import { tokenRateLimit, toolMode } from "../access.js"
+import { tokenCanElicit, tokenRateLimit, toolMode } from "../access.js"
 import { fetchSpec, operations, parseSpec } from "../api/openapi.js"
+import { rulesFor } from "../approval-rules.js"
 import { auth } from "../auth.js"
 import { catalogEntry, catalogIcon, publicCatalog } from "../catalog.js"
 import { decrypt, encrypt } from "../crypto.js"
@@ -320,6 +321,7 @@ const publicConnection = (c: typeof connection.$inferSelect) => {
     native: nativePublic(c),
     // Tools that wait for an admin's approval on each call.
     approvalTools: c.approvalTools ?? [],
+    approvalRules: rulesFor(c),
     status: c.status,
     lastError: c.lastError,
     createdAt: c.createdAt,
@@ -1264,6 +1266,7 @@ export const admin = new Hono<AdminEnv>()
         })(),
         mode: toolMode(k.metadata),
         rateLimitPerMin: tokenRateLimit(k.metadata),
+        approvalElicitation: tokenCanElicit(k.metadata),
         expiresAt: k.expiresAt,
         lastRequest: k.lastRequest,
         createdAt: k.createdAt,
@@ -1304,12 +1307,9 @@ export const admin = new Hono<AdminEnv>()
       .object({
         mode: z.enum(["tools", "code"]).optional(),
         rateLimitPerMin: rateLimitInput,
+        approvalElicitation: z.boolean().optional(),
       })
-      .refine(
-        ({ mode, rateLimitPerMin }) =>
-          mode !== undefined || rateLimitPerMin !== undefined,
-        "no token changes"
-      )
+      .refine((patch) => Object.keys(patch).length > 0, "no token changes")
       .safeParse(await c.req.json())
     if (!input.success)
       return c.json({ error: z.prettifyError(input.error) }, 400)

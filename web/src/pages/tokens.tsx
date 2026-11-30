@@ -17,6 +17,7 @@ import { EmptyState, PageHeader } from "@/components/page-header"
 import { Segmented } from "@/components/segmented"
 import { StatusPill } from "@/components/status-pill"
 import { Button } from "@/components/ui/button"
+import { Checkbox } from "@/components/ui/checkbox"
 import {
   Dialog,
   DialogContent,
@@ -101,7 +102,7 @@ export function Tokens({
   const [mode, setMode] = useState<Mode>("code")
   const [shown, setShown] = useState<Snippet>("claude")
   const [pending, setPending] = useState(false)
-  const [editingLimit, setEditingLimit] = useState<Token>()
+  const [editingSettings, setEditingSettings] = useState<Token>()
   const orgScopes = scopes.filter((s) => s.orgId === org?.id)
   const viewScopes: Pick<Scope, "id" | "name">[] =
     member?.scopes ??
@@ -196,17 +197,21 @@ export function Tokens({
     }
   }
 
-  async function saveLimit(e: FormEvent<HTMLFormElement>) {
+  async function saveSettings(e: FormEvent<HTMLFormElement>) {
     e.preventDefault()
-    if (!editingLimit) return
-    const rateLimitPerMin = formRateLimit(new FormData(e.currentTarget))
+    if (!editingSettings) return
+    const form = new FormData(e.currentTarget)
+    const rateLimitPerMin = formRateLimit(form)
     setPending(true)
     try {
-      await api(`/tokens/${editingLimit.id}`, {
+      await api(`/tokens/${editingSettings.id}`, {
         method: "PATCH",
-        body: { rateLimitPerMin },
+        body: {
+          rateLimitPerMin,
+          approvalElicitation: form.has("approvalElicitation"),
+        },
       })
-      setEditingLimit(undefined)
+      setEditingSettings(undefined)
       reload()
     } catch (err) {
       toast.error((err as Error).message)
@@ -328,9 +333,9 @@ export function Tokens({
                       : t("tokens.toCode")}
                   </DropdownMenuItem>
                   {!member && (
-                    <DropdownMenuItem onClick={() => setEditingLimit(tk)}>
+                    <DropdownMenuItem onClick={() => setEditingSettings(tk)}>
                       <GaugeIcon />
-                      {t("tokens.editRateLimit")}
+                      {t("tokens.editSettings")}
                     </DropdownMenuItem>
                   )}
                   <DropdownMenuItem
@@ -543,28 +548,43 @@ export function Tokens({
           )}
         </DialogContent>
       </Dialog>
-      {editingLimit && (
+      {editingSettings && (
         <Dialog
           open
-          onOpenChange={(open) => !open && setEditingLimit(undefined)}
+          onOpenChange={(open) => !open && setEditingSettings(undefined)}
         >
           <DialogContent>
             <DialogHeader>
-              <DialogTitle>{t("tokens.editRateLimit")}</DialogTitle>
+              <DialogTitle>{t("tokens.editSettings")}</DialogTitle>
               <DialogDescription>
-                {editingLimit.name ?? editingLimit.start}
+                {editingSettings.name ?? editingSettings.start}
               </DialogDescription>
             </DialogHeader>
-            <form onSubmit={saveLimit} className="space-y-4">
+            <form onSubmit={saveSettings} className="space-y-4">
               <RateLimitField
                 id="t-edit-limit"
-                value={editingLimit.rateLimitPerMin}
+                value={editingSettings.rateLimitPerMin}
               />
+              <Field orientation="horizontal">
+                <Checkbox
+                  id="t-approval-elicitation"
+                  name="approvalElicitation"
+                  defaultChecked={editingSettings.approvalElicitation}
+                />
+                <div className="flex flex-col gap-0.5">
+                  <FieldLabel htmlFor="t-approval-elicitation">
+                    {t("tokens.approvalElicitation")}
+                  </FieldLabel>
+                  <FieldDescription>
+                    {t("tokens.approvalElicitationHelp")}
+                  </FieldDescription>
+                </div>
+              </Field>
               <DialogFooter>
                 <Button
                   type="button"
                   variant="outline"
-                  onClick={() => setEditingLimit(undefined)}
+                  onClick={() => setEditingSettings(undefined)}
                 >
                   {t("common.cancel")}
                 </Button>

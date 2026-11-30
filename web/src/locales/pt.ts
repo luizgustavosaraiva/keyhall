@@ -220,7 +220,6 @@ export const pt: Record<keyof typeof en, string> = {
   "tokens.rateLimit": "Limite/min",
   "tokens.rateLimitHint":
     "Deixe em branco para desativar o limite de chamadas por token.",
-  "tokens.editRateLimit": "Editar limite de chamadas",
   "tokens.rateLimitValue": "{count}/min",
   "nav.tokens": "Tokens",
 
@@ -631,6 +630,20 @@ export const pt: Record<keyof typeof en, string> = {
   "tokens.levelMemberHint":
     "Tudo o que foi compartilhado com você nesta organização, conforme mudar.",
   "tokens.targetMember": "Meu acesso",
+  "approvals.addCondition": "Adicionar condição",
+  "approvals.conditionPath": "Caminho do argumento",
+  "approvals.conditionOperator": "Operador",
+  "approvals.conditionValue": "Valor",
+  "approvals.everyCall": "Toda chamada pede aprovação.",
+  "approvals.removeCondition": "Remover condição",
+  "approvals.removeRule": "Remover regra",
+  "approvals.op.exists": "Existe",
+  "approvals.op.eq": "Igual a",
+  "approvals.op.neq": "Diferente de",
+  "approvals.op.contains": "Contém",
+  "approvals.op.regex": "Corresponde à regex",
+  "approvals.op.gt": "Maior que",
+  "approvals.op.lt": "Menor que",
   "approvals.approve": "Aprovar",
   "approvals.approved": "Aprovado",
   "approvals.deny": "Negar",
@@ -644,7 +657,7 @@ export const pt: Record<keyof typeof en, string> = {
   "approvals.rulesCount": "{n} ferramentas pedem aprovação",
   "approvals.rulesCount_one": "1 ferramenta pede aprovação",
   "approvals.rulesDescription":
-    "Cada chamada a uma ferramenta marcada espera um admin, qualquer que seja o token ou o membro. Use no que não tem volta ou fala com o mundo: enviar, apagar, pagar, publicar.",
+    "Escolha as ferramentas que podem pedir aprovação. Quando uma regra tem condições, todas devem corresponder aos argumentos da chamada.",
   "approvals.rulesMenu": "Aprovação",
   "approvals.rulesNone": "Nenhuma ferramenta pede aprovação.",
   "approvals.rulesSaved": "Regras de aprovação salvas",
@@ -699,6 +712,16 @@ export const pt: Record<keyof typeof en, string> = {
   "notify.kind.discord": "Discord",
   "notify.kind.slack": "Slack",
   "notify.kind.webhook": "Webhook",
+  "tokens.editSettings": "Editar configurações do token",
+  "tokens.approvalElicitation": "Delegar aprovação ao cliente MCP",
+  "tokens.approvalElicitationHelp":
+    "Este token permite que o cliente MCP aprove as próprias chamadas. Ative apenas para clientes em que você confia para consultar um admin.",
+  "notify.field.signingSecret": "Segredo de assinatura",
+  "notify.callbackUrl": "URL de callback para aprovações",
+  "notify.callbackTelegram":
+    "Registre esta URL e o mesmo segredo no setWebhook do Telegram. Use um ID numérico de chat.",
+  "notify.callbackSlack":
+    "Configure esta URL em Interactivity Request URL no app do Slack e use o segredo de assinatura do app.",
   "notify.field.botToken": "Token do bot",
   "notify.field.chatId": "ID do chat",
   "notify.field.url": "URL",

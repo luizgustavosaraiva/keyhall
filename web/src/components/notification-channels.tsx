@@ -10,6 +10,7 @@ import { type FormEvent, useCallback, useEffect, useState } from "react"
 import { toast } from "sonner"
 import { Choice } from "@/components/choice"
 import { useConfirm } from "@/components/confirm"
+import { CopyButton } from "@/components/copy-button"
 import { StatusPill } from "@/components/status-pill"
 import { Button } from "@/components/ui/button"
 import {
@@ -48,6 +49,7 @@ type Channel = {
   fields: Record<string, string>
   secretsSet: string[]
   includeArgs: boolean
+  webhookUrl: string | null
   enabled: boolean
   lastSentAt: string | null
   lastError: string | null
@@ -319,6 +321,26 @@ export function NotificationChannels({
                     </Field>
                   )
                 })}
+                {editing?.webhookUrl && (
+                  <Field>
+                    <FieldLabel htmlFor="n-callback">
+                      {t("notify.callbackUrl")}
+                    </FieldLabel>
+                    <div className="flex items-center gap-2">
+                      <Input
+                        id="n-callback"
+                        readOnly
+                        value={editing.webhookUrl}
+                      />
+                      <CopyButton value={editing.webhookUrl} />
+                    </div>
+                    <FieldDescription>
+                      {kind === "telegram"
+                        ? t("notify.callbackTelegram")
+                        : t("notify.callbackSlack")}
+                    </FieldDescription>
+                  </Field>
+                )}
                 <Field orientation="horizontal">
                   <Switch
                     id="n-args"
