@@ -520,13 +520,13 @@ export const notificationWebhooks = new Hono()
     )
     const responseUrl = slackResponseUrl(callback.data.response_url)
     if (responseUrl) {
-      void post(
-        responseUrl,
-        json({
+      void post(responseUrl, {
+        ...json({
           replace_original: true,
           text: decisionText(won, action.decision),
-        })
-      ).catch(() => {})
+        }),
+        redirect: "error",
+      }).catch(() => {})
     }
     return c.body(null, 200)
   })
