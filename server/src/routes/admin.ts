@@ -1,15 +1,16 @@
 import { randomUUID } from "node:crypto"
 import { UnauthorizedError } from "@modelcontextprotocol/sdk/client/auth.js"
-import { and, eq, inArray, isNull, ne } from "drizzle-orm"
+import { and, eq, inArray, isNull, ne, sql } from "drizzle-orm"
 import { Hono } from "hono"
 import * as z from "zod"
-import { toolMode } from "../access.js"
+import { tokenRateLimit, toolMode } from "../access.js"
 import { fetchSpec, operations, parseSpec } from "../api/openapi.js"
 import { auth } from "../auth.js"
 import { catalogEntry, catalogIcon, publicCatalog } from "../catalog.js"
 import { decrypt, encrypt } from "../crypto.js"
 import { db } from "../db/index.js"
 import {
+  apikey,
   connection,
   organization,
   project,
@@ -208,6 +209,8 @@ const scopeInput = z.object({
     .default({}),
 })
 
+const rateLimitInput = z.int().positive().nullable().optional()
+
 const tokenInput = z.object({
   name: z.string().min(1),
   target: z.object({
@@ -216,6 +219,7 @@ const tokenInput = z.object({
   }),
   expiresInDays: z.number().int().positive().optional(),
   mode: z.enum(["tools", "code"]).default("tools"),
+  rateLimitPerMin: rateLimitInput,
 })
 
 const nameSlug = z.object({ name: z.string().min(1), slug })
@@ -1259,6 +1263,7 @@ export const admin = new Hono<AdminEnv>()
           return { kind: "scope", id: s?.id ?? ref ?? "" }
         })(),
         mode: toolMode(k.metadata),
+        rateLimitPerMin: tokenRateLimit(k.metadata),
         expiresAt: k.expiresAt,
         lastRequest: k.lastRequest,
         createdAt: k.createdAt,
@@ -1281,7 +1286,10 @@ export const admin = new Hono<AdminEnv>()
         name: input.data.name,
         userId: c.get("session").user.id,
         permissions: { [kind]: [id] },
-        metadata: { mode: input.data.mode },
+        metadata: {
+          mode: input.data.mode,
+          rateLimitPerMin: input.data.rateLimitPerMin,
+        },
         expiresIn: input.data.expiresInDays
           ? input.data.expiresInDays * 86_400
           : null,
@@ -1293,17 +1301,41 @@ export const admin = new Hono<AdminEnv>()
   // The tool mode can change at any time; clients see it on their next tools/list.
   .patch("/tokens/:id", async (c) => {
     const input = z
-      .object({ mode: z.enum(["tools", "code"]) })
+      .object({
+        mode: z.enum(["tools", "code"]).optional(),
+        rateLimitPerMin: rateLimitInput,
+      })
+      .refine(
+        ({ mode, rateLimitPerMin }) =>
+          mode !== undefined || rateLimitPerMin !== undefined,
+        "no token changes"
+      )
       .safeParse(await c.req.json())
     if (!input.success)
       return c.json({ error: z.prettifyError(input.error) }, 400)
-    await auth.api.updateApiKey({
-      body: {
-        keyId: c.req.param("id"),
-        userId: c.get("session").user.id,
-        metadata: { mode: input.data.mode },
-      },
-    })
+    // Apply the patch in one statement so simultaneous mode and limit edits compose.
+    // Older API keys can have a JSON object serialized twice.
+    const metadata = sql`case when json_valid(${apikey.metadata}) then case json_type(${apikey.metadata})
+      when 'object' then ${apikey.metadata}
+      when 'text' then case when json_valid(json_extract(${apikey.metadata}, '$')) then
+        case when json_type(json_extract(${apikey.metadata}, '$')) = 'object' then json_extract(${apikey.metadata}, '$') else '{}' end
+        else '{}' end
+      else '{}' end else '{}' end`
+    const [updated] = await db
+      .update(apikey)
+      .set({
+        metadata: sql`json_patch(${metadata}, ${JSON.stringify(input.data)})`,
+        updatedAt: new Date(),
+      })
+      .where(
+        and(
+          eq(apikey.id, c.req.param("id")),
+          eq(apikey.referenceId, c.get("session").user.id),
+          eq(apikey.configId, "default")
+        )
+      )
+      .returning({ id: apikey.id })
+    if (!updated) return c.json({ error: "token not found" }, 404)
     return c.body(null, 204)
   })
   .delete("/tokens/:id", async (c) => {

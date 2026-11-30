@@ -232,8 +232,23 @@ export type Token = {
   target: { kind: "org" | "project" | "scope" | "member"; id: string }
   // "code": the client sees search and execute (Code Mode); "tools": every tool.
   mode: "tools" | "code"
+  rateLimitPerMin?: number | null
   expiresAt: string | null
   lastRequest: string | null
+  createdAt: string
+}
+
+export type AuditEntry = {
+  id: string
+  tokenName: string
+  actor: string
+  connectionSlug: string | null
+  tool: string
+  mode: "tools" | "code" | "skills"
+  status: "ok" | "error" | "denied" | "rate_limited"
+  durationMs: number
+  argsSummary: string | null
+  errorMessage: string | null
   createdAt: string
 }
 

@@ -35,6 +35,7 @@ import {
   resolveSkillUri,
   skillBasePath,
 } from "../skills/store.js"
+import { auditMcp, auditTool } from "./audit.js"
 import { callCodeMode, codeModeTools } from "./code-mode.js"
 import { withUpstream } from "./upstream.js"
 
@@ -365,8 +366,38 @@ async function callTool(
   agentSecrets: Reachable[],
   skills: ReachableSkill[],
   name: string,
-  args: Record<string, unknown> | undefined
+  args: Record<string, unknown> | undefined,
+  nested = false
 ): Promise<CallToolResult> {
+  // A prefix ends in "__", so only one reachable connection matches.
+  const link = access.links.find((l) => name.startsWith(l.prefix))
+  const mode =
+    name === LIST_SKILLS || name === GET_SKILL
+      ? "skills"
+      : nested
+        ? "code"
+        : "tools"
+  return auditTool(
+    access,
+    { tool: name, mode, link, nested, args: nested ? undefined : args },
+    (report) =>
+      invokeTool(access, agentSecrets, skills, name, args, link, report)
+  )
+}
+
+async function invokeTool(
+  access: Access,
+  agentSecrets: Reachable[],
+  skills: ReachableSkill[],
+  name: string,
+  args: Record<string, unknown> | undefined,
+  link: Link | undefined,
+  report: (status: "denied" | "error", message: string) => void
+): Promise<CallToolResult> {
+  function deny() {
+    report("denied", "Tool not allowed")
+    return denied(name)
+  }
   if (agentSecrets.length && (name === LIST_SECRETS || name === GET_SECRET))
     return callSecretTool(
       name,
@@ -381,9 +412,7 @@ async function callTool(
       skills,
       isMultiProjectTarget(access.target)
     )
-  // The prefix ends in "__", so only one connection matches.
-  const link = access.links.find((l) => name.startsWith(l.prefix))
-  if (!link) return denied(name)
+  if (!link) return deny()
   let tool = name.slice(link.prefix.length)
   if (`${link.prefix}${tool}`.length >= MAX_NAME) {
     // It may be a shortened name: find the original with the same rule.
@@ -392,10 +421,11 @@ async function callTool(
     )
     if (match) tool = match.name
   }
-  if (!allowed(link.allowedTools, tool)) return denied(name)
+  if (!allowed(link.allowedTools, tool)) return deny()
   if (needsApproval(link, tool)) {
     const outcome = await requestApproval(access, link, tool, name, args)
-    if (outcome.status === "denied")
+    if (outcome.status === "denied") {
+      report("denied", "Admin denied the call")
       return {
         content: [
           {
@@ -405,7 +435,9 @@ async function callTool(
         ],
         isError: true,
       }
-    if (outcome.status === "pending")
+    }
+    if (outcome.status === "pending") {
+      report("error", "Waiting for admin approval")
       return {
         content: [
           {
@@ -415,11 +447,12 @@ async function callTool(
         ],
         isError: true,
       }
+    }
   }
 
   if (link.conn.kind === "api") {
     const op = operations(link.conn).find((o) => o.name === tool)
-    if (!op) return denied(name)
+    if (!op) return deny()
     return callOperation(link.conn, op, args)
   }
   if (link.conn.kind === "native") return callNativeTool(link.conn, tool, args)
@@ -435,105 +468,136 @@ async function callTool(
 
 function registerSkillHandlers(
   server: Server,
+  access: Access,
   skills: ReachableSkill[],
   multi: boolean
 ) {
-  server.setRequestHandler(ListSkillsRequestSchema, async (req) => {
-    const entries = skills.map((item) =>
-      buildMcpSkillEntry(item, item.active, multi)
+  server.setRequestHandler(ListSkillsRequestSchema, (req) =>
+    auditMcp(
+      access,
+      { tool: req.method, mode: "skills", args: req.params },
+      () => {
+        const entries = skills.map((item) =>
+          buildMcpSkillEntry(item, item.active, multi)
+        )
+        const page = paginate(entries, req.params?.cursor)
+        return {
+          resultType: "complete" as const,
+          skills: page.items,
+          ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
+          ttlMs: SKILL_CACHE_TTL_MS,
+          cacheScope: "private" as const,
+        }
+      }
     )
-    const page = paginate(entries, req.params?.cursor)
-    return {
-      resultType: "complete" as const,
-      skills: page.items,
-      ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
-      ttlMs: SKILL_CACHE_TTL_MS,
-      cacheScope: "private" as const,
-    }
-  })
+  )
 
-  server.setRequestHandler(GetSkillRequestSchema, async (req) => {
-    const { uri } = req.params
-    const match = resolveSkillUri(skills, multi, uri)
-    if (match?.relPath !== "SKILL.md")
-      throw new McpError(
-        ErrorCode.InvalidParams,
-        `No skill is served at ${uri}`
-      )
-    const entry = buildMcpSkillEntry(
-      match.item,
-      match.version,
-      multi,
-      match.pinned ? match.version.version : undefined
+  server.setRequestHandler(GetSkillRequestSchema, (req) =>
+    auditMcp(
+      access,
+      { tool: req.method, mode: "skills", args: req.params },
+      () => {
+        const { uri } = req.params
+        const match = resolveSkillUri(skills, multi, uri)
+        if (match?.relPath !== "SKILL.md")
+          throw new McpError(
+            ErrorCode.InvalidParams,
+            `No skill is served at ${uri}`
+          )
+        const entry = buildMcpSkillEntry(
+          match.item,
+          match.version,
+          multi,
+          match.pinned ? match.version.version : undefined
+        )
+        return {
+          resultType: "complete" as const,
+          skill: entry,
+          ttlMs: SKILL_CACHE_TTL_MS,
+          cacheScope: "private" as const,
+        }
+      }
     )
-    return {
-      resultType: "complete" as const,
-      skill: entry,
-      ttlMs: SKILL_CACHE_TTL_MS,
-      cacheScope: "private" as const,
-    }
-  })
+  )
 
-  server.setRequestHandler(ListResourcesRequestSchema, async (req) => {
-    const all = skills.flatMap((item) => {
-      const base = skillBasePath(item.project.slug, item.skill.slug, multi)
-      return [
-        {
-          uri: `skill://${base}/SKILL.md`,
-          name: item.skill.slug,
-          description: item.active.description,
-          mimeType: "text/markdown",
-          _meta: {
-            "io.modelcontextprotocol.skills/version": item.active.version,
-          },
-        },
-        ...item.active.files.map((f) => ({
-          uri: `skill://${base}/${f.path}`,
-          name: f.path.split("/").pop() ?? f.path,
-          mimeType: inferMimeType(f.path, f.mimeType),
-        })),
-      ]
-    })
-    const page = paginate(all, req.params?.cursor)
-    return {
-      resources: page.items,
-      ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
-    }
-  })
+  server.setRequestHandler(ListResourcesRequestSchema, (req) =>
+    auditMcp(
+      access,
+      { tool: req.method, mode: "skills", args: req.params },
+      () => {
+        const all = skills.flatMap((item) => {
+          const base = skillBasePath(item.project.slug, item.skill.slug, multi)
+          return [
+            {
+              uri: `skill://${base}/SKILL.md`,
+              name: item.skill.slug,
+              description: item.active.description,
+              mimeType: "text/markdown",
+              _meta: {
+                "io.modelcontextprotocol.skills/version": item.active.version,
+              },
+            },
+            ...item.active.files.map((f) => ({
+              uri: `skill://${base}/${f.path}`,
+              name: f.path.split("/").pop() ?? f.path,
+              mimeType: inferMimeType(f.path, f.mimeType),
+            })),
+          ]
+        })
+        const page = paginate(all, req.params?.cursor)
+        return {
+          resources: page.items,
+          ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
+        }
+      }
+    )
+  )
 
-  server.setRequestHandler(ReadResourceRequestSchema, async (req) => {
-    const { uri } = req.params
-    const file = readSkillFile(skills, multi, uri)
-    if (!file)
-      throw new McpError(
-        ErrorCode.InvalidParams,
-        `No resource is served at ${uri}`
-      )
-    return {
-      resultType: "complete" as const,
-      contents: [file],
-      ttlMs: SKILL_CACHE_TTL_MS,
-      cacheScope: "private" as const,
-    }
-  })
+  server.setRequestHandler(ReadResourceRequestSchema, (req) =>
+    auditMcp(
+      access,
+      { tool: req.method, mode: "skills", args: req.params },
+      () => {
+        const { uri } = req.params
+        const file = readSkillFile(skills, multi, uri)
+        if (!file)
+          throw new McpError(
+            ErrorCode.InvalidParams,
+            `No resource is served at ${uri}`
+          )
+        return {
+          resultType: "complete" as const,
+          contents: [file],
+          ttlMs: SKILL_CACHE_TTL_MS,
+          cacheScope: "private" as const,
+        }
+      }
+    )
+  )
 
-  server.setRequestHandler(ReadResourceDirectoryRequestSchema, async (req) => {
-    const { uri, cursor } = req.params
-    const children = readSkillDirectory(skills, multi, uri)
-    if (!children)
-      throw new McpError(
-        ErrorCode.InvalidParams,
-        `${uri} is not a directory resource`
-      )
-    const page = paginate(children, cursor)
-    return {
-      resultType: "complete" as const,
-      resources: page.items,
-      ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
-      ttlMs: SKILL_CACHE_TTL_MS,
-      cacheScope: "private" as const,
-    }
-  })
+  server.setRequestHandler(ReadResourceDirectoryRequestSchema, (req) =>
+    auditMcp(
+      access,
+      { tool: req.method, mode: "skills", args: req.params },
+      () => {
+        const { uri, cursor } = req.params
+        const children = readSkillDirectory(skills, multi, uri)
+        if (!children)
+          throw new McpError(
+            ErrorCode.InvalidParams,
+            `${uri} is not a directory resource`
+          )
+        const page = paginate(children, cursor)
+        return {
+          resultType: "complete" as const,
+          resources: page.items,
+          ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
+          ttlMs: SKILL_CACHE_TTL_MS,
+          cacheScope: "private" as const,
+        }
+      }
+    )
+  )
 }
 
 function buildServer(
@@ -557,13 +621,18 @@ function buildServer(
     }
   )
 
-  registerSkillHandlers(server, skills, isMultiProjectTarget(access.target))
+  registerSkillHandlers(
+    server,
+    access,
+    skills,
+    isMultiProjectTarget(access.target)
+  )
 
   if (mode === "code") {
     const ctx = {
       catalog: () => catalog(access, agentSecrets, skills, true),
       call: (name: string, args: Record<string, unknown> | undefined) =>
-        callTool(access, agentSecrets, skills, name, args),
+        callTool(access, agentSecrets, skills, name, args, true),
       connections: access.links
         .filter((l) => l.conn.status === "connected")
         .map((l) => ({ prefix: l.prefix, name: l.conn.name })),
@@ -574,7 +643,11 @@ function buildServer(
       tools: codeModeTools(ctx),
     }))
     server.setRequestHandler(CallToolRequestSchema, (req) =>
-      callCodeMode(ctx, req.params.name, req.params.arguments)
+      auditTool(
+        access,
+        { tool: req.params.name, mode: "code", args: req.params.arguments },
+        () => callCodeMode(ctx, req.params.name, req.params.arguments)
+      )
     )
     return server
   }
