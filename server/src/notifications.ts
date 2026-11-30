@@ -390,6 +390,7 @@ const telegramCallback = z.object({
 const slackCallback = z.object({
   type: z.literal("block_actions"),
   user: z.object({ id: z.string().min(1).max(64) }),
+  response_url: z.string().optional(),
   actions: z.tuple([
     z.object({
       action_id: z.enum(["keyhall_approve", "keyhall_deny"]),
@@ -397,6 +398,34 @@ const slackCallback = z.object({
     }),
   ]),
 })
+
+function decisionText(won: boolean, decision: "approve" | "deny") {
+  return won
+    ? decision === "approve"
+      ? "Approved"
+      : "Denied"
+    : "Already decided or expired"
+}
+
+function slackResponseUrl(raw: string | undefined): string | undefined {
+  if (!raw) return undefined
+  try {
+    const url = new URL(raw)
+    const allowed = new URL(
+      process.env.KEYHALL_SLACK_RESPONSE_ORIGIN ?? "https://hooks.slack.com"
+    )
+    if (
+      url.origin !== allowed.origin ||
+      url.username ||
+      url.password ||
+      !url.pathname.startsWith("/actions/")
+    )
+      return undefined
+    return new URL(url.pathname, allowed).toString()
+  } catch {
+    return undefined
+  }
+}
 
 async function callbackConfig(id: string, kind: "telegram" | "slack") {
   const [channel] = await db
@@ -420,9 +449,12 @@ export const notificationWebhooks = new Hono()
       )
     )
       return c.body(null, 401)
-    const parsed = telegramCallback.safeParse(
-      await c.req.json().catch(() => null)
-    )
+    const payload = await c.req.json().catch(() => null)
+    if (!payload || typeof payload !== "object" || Array.isArray(payload))
+      return c.body(null, 400)
+    // Telegram delivers all bot updates to the webhook; ignore non-button updates with 200.
+    if (!("callback_query" in payload)) return c.body(null, 200)
+    const parsed = telegramCallback.safeParse(payload)
     if (!parsed.success) return c.body(null, 400)
     const query = parsed.data.callback_query
     if (String(query.message.chat.id) !== config.chatId)
@@ -436,11 +468,7 @@ export const notificationWebhooks = new Hono()
       `telegram:${query.from.id}`
     )
     const api = telegramApi(config.botToken)
-    const text = won
-      ? action.decision === "approve"
-        ? "Approved"
-        : "Denied"
-      : "Already decided or expired"
+    const text = decisionText(won, action.decision)
     // Telegram should get an acknowledgment even if removing the buttons fails.
     void Promise.allSettled([
       post(
@@ -485,6 +513,20 @@ export const notificationWebhooks = new Hono()
     const action = verifyAction(id, button.value)
     if (!action || button.action_id !== `keyhall_${action.decision}`)
       return c.body(null, 403)
-    decideApproval(action.id, action.decision, `slack:${callback.data.user.id}`)
+    const won = decideApproval(
+      action.id,
+      action.decision,
+      `slack:${callback.data.user.id}`
+    )
+    const responseUrl = slackResponseUrl(callback.data.response_url)
+    if (responseUrl) {
+      void post(
+        responseUrl,
+        json({
+          replace_original: true,
+          text: decisionText(won, action.decision),
+        })
+      ).catch(() => {})
+    }
     return c.body(null, 200)
   })

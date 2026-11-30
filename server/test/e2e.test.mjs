@@ -262,6 +262,7 @@ before(async () => {
       KEYHALL_GOOGLE_BASE: `http://127.0.0.1:${googleServer.address().port}`,
       KEYHALL_APPROVAL_WAIT_SECONDS: "2",
       KEYHALL_TELEGRAM_API: `http://127.0.0.1:${hookServer.address().port}/tg`,
+      KEYHALL_SLACK_RESPONSE_ORIGIN: `http://127.0.0.1:${hookServer.address().port}`,
     },
   })
   proc.stdout.on("data", (d) => (log += d))
@@ -952,6 +953,43 @@ describe("keyhall", () => {
       assert.equal(
         (
           await setRules([
+            { tool: "echo", when: [{ path: "env", op: "neq", value: "dev" }] },
+          ])
+        ).status,
+        204
+      )
+      assert.equal(
+        (
+          await mcp(tokens.project, "tools/call", {
+            name: "echo__echo",
+            arguments: { text: "ok-dev", env: "dev" },
+          })
+        ).result.content[0].text,
+        "ok-dev"
+      )
+      const missingEnv = mcp(tokens.project, "tools/call", {
+        name: "echo__echo",
+        arguments: { text: "missing-env" },
+      })
+      const pendingNeq = await waitFor(async () => {
+        const list = await call("/api/admin/approvals", { admin: true })
+        return list.json.find(
+          (a) => a.status === "pending" && a.args?.text === "missing-env"
+        )
+      }, "fail-closed neq approval")
+      assert.equal(
+        (
+          await call(`/api/admin/approvals/${pendingNeq.id}/approve`, {
+            method: "POST",
+            admin: true,
+          })
+        ).status,
+        204
+      )
+      assert.equal((await missingEnv).result.content[0].text, "missing-env")
+      assert.equal(
+        (
+          await setRules([
             { tool: "echo", when: [{ path: "text", op: "regex", value: "[" }] },
           ])
         ).status,
@@ -1243,6 +1281,26 @@ describe("keyhall", () => {
           },
         })
       assert.equal(
+        (
+          await call(new URL(telegram.json.webhookUrl).pathname, {
+            method: "POST",
+            headers: { "x-telegram-bot-api-secret-token": "tg-test" },
+            body: { update_id: 1, message: { text: "/start" } },
+          })
+        ).status,
+        200
+      )
+      assert.equal(
+        (
+          await call(new URL(telegram.json.webhookUrl).pathname, {
+            method: "POST",
+            headers: { "x-telegram-bot-api-secret-token": "tg-test" },
+            body: { callback_query: { id: "broken" } },
+          })
+        ).status,
+        400
+      )
+      assert.equal(
         (await telegramCallback(approve.callback_data, "invalid")).status,
         401
       )
@@ -1276,12 +1334,18 @@ describe("keyhall", () => {
       )
       const [slackApprove, slackDeny] = JSON.parse(slackMessage.body).blocks[1]
         .elements
-      const slackCallback = (button, offset = 0, secret = "slack-test") => {
+      const slackCallback = (
+        button,
+        offset = 0,
+        secret = "slack-test",
+        responseUrl = `${hookBase}/actions/slack-reply`
+      ) => {
         const timestamp = String(Math.floor(Date.now() / 1000) + offset)
         const body = new URLSearchParams({
           payload: JSON.stringify({
             type: "block_actions",
             user: { id: "U123" },
+            response_url: responseUrl,
             actions: [button],
           }),
         }).toString()
@@ -1305,7 +1369,44 @@ describe("keyhall", () => {
       )
       assert.equal((await slackCallback(slackDeny)).status, 200)
       assert.match((await slackCall).result.content[0].text, /denied/)
-      assert.equal((await slackCallback(slackApprove)).status, 200)
+      const slackUpdated = await waitFor(
+        () => hooks.find((h) => h.url === "/actions/slack-reply"),
+        "Slack removes buttons"
+      )
+      assert.deepEqual(JSON.parse(slackUpdated.body), {
+        replace_original: true,
+        text: "Denied",
+      })
+      assert.equal(
+        (
+          await slackCallback(
+            slackApprove,
+            0,
+            "slack-test",
+            `${hookBase}/actions/slack-duplicate`
+          )
+        ).status,
+        200
+      )
+      const slackDup = await waitFor(
+        () => hooks.find((h) => h.url === "/actions/slack-duplicate"),
+        "Slack duplicate feedback"
+      )
+      assert.deepEqual(JSON.parse(slackDup.body), {
+        replace_original: true,
+        text: "Already decided or expired",
+      })
+      assert.equal(
+        (
+          await slackCallback(
+            slackApprove,
+            0,
+            "slack-test",
+            "https://evil.example/actions/ssrf"
+          )
+        ).status,
+        200
+      )
       const history = (await call("/api/admin/approvals", { admin: true })).json
       for (const [text, status, by] of [
         ["allow via Telegram", "used", "telegram:17"],

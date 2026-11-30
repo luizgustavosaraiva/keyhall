@@ -62,14 +62,13 @@ function atPath(args: unknown, path: string): unknown {
 
 function matches(args: unknown, condition: z.infer<typeof approvalCondition>) {
   const actual = atPath(args, condition.path)
+  if (condition.op === "neq") return actual !== condition.value
   if (actual === undefined) return false
   switch (condition.op) {
     case "exists":
       return true
     case "eq":
       return actual === condition.value
-    case "neq":
-      return actual !== condition.value
     case "contains":
       return (
         (typeof actual === "string" &&
