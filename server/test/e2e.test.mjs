@@ -14,6 +14,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js"
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js"
 import { ElicitRequestSchema } from "@modelcontextprotocol/sdk/types.js"
+import { federatedServer } from "./fixtures/federated-mcp.mjs"
 
 const serverDir = fileURLToPath(new URL("..", import.meta.url))
 const fixture = fileURLToPath(new URL("fixtures/echo-mcp.mjs", import.meta.url))
@@ -52,19 +53,29 @@ const hookServer = createServer(async (req, res) => {
 
 // Remote MCP server that takes a fixed key instead of OAuth, and tells which headers reached it.
 const REMOTE_KEY = "remote-key-1"
+const federationLists = { skills: 0, resources: 0 }
 const remote = createServer(async (req, res) => {
   if (req.headers.authorization !== `Bearer ${REMOTE_KEY}`) {
     res.statusCode = 401
     return res.end()
   }
-  const server = new McpServer({ name: "remote", version: "1.0.0" })
-  server.registerTool(
-    "whoami",
-    { description: "Returns the client header" },
-    async () => ({
-      content: [{ type: "text", text: `client=${req.headers["x-client"]}` }],
-    })
-  )
+  const federated = req.url.startsWith("/federation")
+  const server = federated
+    ? federatedServer("remote", {
+        fail: req.url === "/federation-error",
+        onList: (kind) => {
+          if (req.url === "/federation") federationLists[kind]++
+        },
+      })
+    : new McpServer({ name: "remote", version: "1.0.0" })
+  if (!federated)
+    server.registerTool(
+      "whoami",
+      { description: "Returns the client header" },
+      async () => ({
+        content: [{ type: "text", text: `client=${req.headers["x-client"]}` }],
+      })
+    )
   // Stateless: one server and transport per request.
   const transport = new StreamableHTTPServerTransport({
     sessionIdGenerator: undefined,
@@ -2687,5 +2698,249 @@ describe("keyhall", () => {
       method: "DELETE",
       admin: true,
     })
+  })
+
+  test("federates skills and resources from authorized MCP connections", async () => {
+    const projectId = "prj-default"
+    const slug = "federation-guide"
+    const create = async (path, body) => {
+      const response = await call(`/api/admin/${path}`, {
+        method: "POST",
+        admin: true,
+        body,
+      })
+      assert.equal(response.status, 201, response.text)
+      return response.json
+    }
+    const local = await create("skills", {
+      projectId,
+      slug,
+      version: "1.0",
+      description: "Local guide",
+      body: "Local instructions.",
+    })
+    const createRemote = (name, path) =>
+      create("connections", {
+        projectId,
+        slug: name,
+        name,
+        kind: "mcp",
+        url: `http://127.0.0.1:${remote.address().port}/${path}`,
+        headers: { Authorization: `Bearer ${REMOTE_KEY}` },
+      })
+    const remoteSource = await createRemote("federation-remote", "federation")
+    const failedSource = await createRemote(
+      "federation-failed",
+      "federation-error"
+    )
+    const stdioSource = await create("connections", {
+      projectId,
+      slug: "federation-stdio",
+      name: "Federated stdio",
+      kind: "stdio",
+      command: process.execPath,
+      args: [
+        fileURLToPath(new URL("fixtures/federated-mcp.mjs", import.meta.url)),
+      ],
+    })
+    for (const source of [remoteSource, failedSource, stdioSource])
+      assert.equal(source.status, "connected", JSON.stringify(source))
+
+    const token = (
+      await create("tokens", {
+        name: "federation-project",
+        target: { kind: "project", id: projectId },
+      })
+    ).key
+    const rpc = async (method, params) => {
+      const response = await mcp(token, method, params)
+      assert.ok(!response.error, JSON.stringify(response))
+      return response.result
+    }
+    const tool = async (name, args) => {
+      const result = await rpc("tools/call", { name, arguments: args })
+      assert.ok(!result.isError, JSON.stringify(result))
+      return result.content[0].text
+    }
+
+    const localUri = `skill://${slug}/SKILL.md`
+    const uri = `skill://upstream/~${remoteSource.id}/guides/${slug}/SKILL.md`
+    const stdioUri = `skill://upstream/~${stdioSource.id}/guides/${slug}/SKILL.md`
+    const root = uri.replace(/\/SKILL\.md$/, "")
+    const listed = await rpc("skills/list")
+    const sameName = listed.skills.filter(
+      (skill) => skill.frontmatter.name === slug
+    )
+    assert.deepEqual(
+      new Set(sameName.map((skill) => skill.uri)),
+      new Set([localUri, uri, stdioUri])
+    )
+    assert.equal(listed.skills.length, 5)
+    const entry = sameName.find((skill) => skill.uri === uri)
+    assert.deepEqual((await rpc("skills/get", { uri })).skill, entry)
+    const dynamic = listed.skills.find((skill) =>
+      skill.uri.startsWith(`skill://upstream/~${remoteSource.id}.github/`)
+    )
+    assert.ok(dynamic)
+    assert.equal(dynamic.resources, "dynamic")
+    assert.deepEqual(
+      (await rpc("skills/get", { uri: dynamic.uri })).skill,
+      dynamic
+    )
+    assert.equal(
+      (await rpc("resources/read", { uri: dynamic.uri })).contents[0].text,
+      "Dynamic content from remote."
+    )
+
+    const doc = (await rpc("resources/read", { uri })).contents[0]
+    assert.equal(doc.uri, uri)
+    assert.match(doc.text, /Instructions from remote/)
+    const declared = entry.resources.find((resource) => resource.uri === uri)
+    assert.equal(
+      declared.digest,
+      `sha256:${createHash("sha256").update(doc.text).digest("hex")}`
+    )
+    assert.equal(declared.size, Buffer.byteLength(doc.text))
+    assert.match(
+      (await rpc("resources/read", { uri: stdioUri })).contents[0].text,
+      /Instructions from stdio/
+    )
+    const resources = (await rpc("resources/list")).resources
+    assert.ok(resources.some((resource) => resource.uri === uri))
+    assert.ok(resources.some((resource) => resource.uri === localUri))
+    const statuses = resources.filter((resource) => resource.name === "Status")
+    assert.equal(statuses.length, 2)
+    assert.notEqual(statuses[0].uri, statuses[1].uri)
+    const blobs = await Promise.all(
+      statuses.map(async ({ uri }) => {
+        const [content] = (await rpc("resources/read", { uri })).contents
+        assert.equal(content.uri, uri)
+        return Buffer.from(content.blob, "base64").toString()
+      })
+    )
+    assert.deepEqual(new Set(blobs), new Set(["remote", "stdio"]))
+
+    const directory = await rpc("resources/directory/read", { uri: root })
+    assert.equal(directory.resources[0].uri, uri)
+    assert.equal(directory.nextCursor, "references")
+    const secondPage = await rpc("resources/directory/read", {
+      uri: root,
+      cursor: directory.nextCursor,
+    })
+    const nested = await rpc("resources/directory/read", {
+      uri: secondPage.resources[0].uri,
+    })
+    assert.equal(nested.resources[0].uri, `${root}/references/about.md`)
+
+    const entries = JSON.parse(await tool("keyhall__list_skills", {}))
+    const upstreamSkill = entries.find((entry) => entry.uri === uri)
+    assert.equal(upstreamSkill.source, "upstream")
+    assert.equal(upstreamSkill.connection, remoteSource.slug)
+    assert.deepEqual(upstreamSkill.files, ["references/about.md"])
+    assert.match(
+      await tool("keyhall__get_skill", { slug }),
+      /Local instructions/
+    )
+    assert.equal(
+      await tool("keyhall__get_skill", {
+        slug,
+        connection: remoteSource.slug,
+        file: "references/about.md",
+      }),
+      "Reference from remote."
+    )
+    const fromUri = await rpc("tools/call", {
+      name: "keyhall__get_skill",
+      arguments: { uri },
+    })
+    assert.match(fromUri.content[0].text, /Instructions from remote/)
+    assert.deepEqual(fromUri._meta, {
+      source: "upstream",
+      connection: remoteSource.slug,
+    })
+    await rpc("resources/list")
+    assert.deepEqual(federationLists, { skills: 2, resources: 2 })
+    const updated = await call(`/api/admin/connections/${remoteSource.id}`, {
+      method: "PATCH",
+      admin: true,
+      body: { name: "Renamed Remote" },
+    })
+    assert.equal(updated.status, 200, updated.text)
+    assert.ok(
+      (await rpc("skills/list")).skills.some((skill) => skill.uri === uri)
+    )
+    await rpc("resources/list")
+    assert.deepEqual(federationLists, { skills: 4, resources: 4 })
+
+    const scope = await create("scopes", {
+      orgId: "org-default",
+      projectId,
+      name: "Federation scope",
+      slug: "federation-scope",
+      connectionIds: [stdioSource.id],
+    })
+    const scoped = (
+      await create("tokens", {
+        name: "federation-scope",
+        target: { kind: "scope", id: scope.id },
+        mode: "code",
+      })
+    ).key
+    const visible = (await mcp(scoped, "skills/list")).result.skills
+    assert.equal(visible.length, 2)
+    assert.ok(visible.some((skill) => skill.uri === stdioUri))
+    assert.equal(
+      (await mcp(scoped, "resources/list")).result.resources.length,
+      2
+    )
+    for (const [method, forbiddenUri] of [
+      ["skills/get", uri],
+      ["resources/read", uri],
+      ["resources/directory/read", root],
+      ...statuses
+        .filter((resource) => resource.uri.includes(remoteSource.id))
+        .map((resource) => ["resources/read", resource.uri]),
+    ]) {
+      assert.equal(
+        (await mcp(scoped, method, { uri: forbiddenUri })).error.code,
+        -32602
+      )
+    }
+    const search = await mcp(scoped, "tools/call", {
+      name: "search",
+      arguments: { query: "skills" },
+    })
+    assert.match(search.result.content[0].text, /keyhall__get_skill/)
+    const exec = await mcp(scoped, "tools/call", {
+      name: "execute",
+      arguments: {
+        code: `
+        const skills = await call("keyhall__list_skills", {})
+        const entry = skills.find(item => item.slug === "federation-guide")
+        return await call("keyhall__get_skill", { uri: entry.uri, file: "references/about.md" })
+      `,
+      },
+    })
+    assert.equal(
+      JSON.parse(exec.result.content[0].text),
+      "Reference from stdio."
+    )
+    const revoked = await call(`/api/admin/scopes/${scope.id}/connections`, {
+      method: "PUT",
+      admin: true,
+      body: { connectionIds: [], secretIds: [], skillIds: [] },
+    })
+    assert.equal(revoked.status, 204, revoked.text)
+    assert.deepEqual((await mcp(scoped, "skills/list")).result.skills, [])
+    assert.equal(
+      (await mcp(scoped, "skills/get", { uri: stdioUri })).error.code,
+      -32602
+    )
+
+    const cleaned = await call(`/api/admin/skills/${local.id}`, {
+      method: "DELETE",
+      admin: true,
+    })
+    assert.ok(cleaned.status < 300, cleaned.text)
   })
 })

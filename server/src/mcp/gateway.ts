@@ -46,6 +46,15 @@ import {
 } from "../skills/store.js"
 import { auditMcp, auditTool } from "./audit.js"
 import { callCodeMode, codeModeTools } from "./code-mode.js"
+import {
+  federatedSkillFile,
+  federationLinks,
+  getFederatedSkill,
+  listFederatedResources,
+  listFederatedSkills,
+  readFederatedDirectory,
+  readFederatedResource,
+} from "./federation.js"
 import { withUpstream } from "./upstream.js"
 
 // SEP-2640 (io.modelcontextprotocol/skills) extension request schemas.
@@ -221,14 +230,14 @@ function skillTools(multi: boolean): Tool[] {
     {
       name: LIST_SKILLS,
       description:
-        "List the versioned Agent Skills stored in keyhall that you may read: slug, active version, available versions, description, supporting file paths and MCP URI. Skill instructions are not included; call keyhall__get_skill to load one.",
+        "List the Agent Skills you may read from keyhall and connected MCP servers: slug, source connection or local versions, description, supporting file paths and MCP URI. Skill instructions are not included; call keyhall__get_skill to load one.",
       inputSchema: { type: "object", properties: {} },
       annotations: { readOnlyHint: true },
     },
     {
       name: GET_SKILL,
       description:
-        "Read a versioned Agent Skill (SKILL.md) or one of its supporting files from keyhall. Omit version for the active version, or pass a specific version (e.g. '1.0'). Omit file for SKILL.md, or pass a relative file path from keyhall__list_skills.",
+        "Read an Agent Skill (SKILL.md) or a supporting file. Pass the URI or the connection and slug from keyhall__list_skills for an upstream skill. Local skills can be read by slug and optional version. Omit file for SKILL.md.",
       inputSchema: {
         type: "object",
         properties: {
@@ -237,6 +246,14 @@ function skillTools(multi: boolean): Tool[] {
             description: "Skill slug from keyhall__list_skills",
           },
           ...project,
+          connection: {
+            type: "string",
+            description: "Upstream connection slug from keyhall__list_skills",
+          },
+          uri: {
+            type: "string",
+            description: "Exact upstream skill URI from keyhall__list_skills",
+          },
           version: {
             type: "string",
             description:
@@ -248,19 +265,19 @@ function skillTools(multi: boolean): Tool[] {
               "Optional supporting file path (e.g. references/guide.md); defaults to SKILL.md",
           },
         },
-        required: ["slug"],
       },
       annotations: { readOnlyHint: true },
     },
   ]
 }
 
-function callSkillTool(
+async function callSkillTool(
   name: string,
   args: Record<string, unknown> | undefined,
   skills: ReachableSkill[],
+  links: Link[],
   multi: boolean
-): CallToolResult {
+): Promise<CallToolResult> {
   const text = (value: unknown, isError = false): CallToolResult => ({
     ...(isError ? { isError } : {}),
     content: [
@@ -271,9 +288,19 @@ function callSkillTool(
       },
     ],
   })
-  if (name === LIST_SKILLS)
-    return text(
-      skills.map((item) => {
+  const slug = String(args?.slug ?? "").trim()
+  const projectSlug = args?.project ? String(args.project).trim() : undefined
+  const connection =
+    typeof args?.connection === "string" ? args.connection.trim() : undefined
+  const uri = typeof args?.uri === "string" ? args.uri.trim() : undefined
+  const file =
+    typeof args?.file === "string"
+      ? args.file.trim().replace(/^\/+/, "")
+      : undefined
+  if (name === LIST_SKILLS) {
+    const external = await listFederatedSkills(links)
+    return text([
+      ...skills.map((item) => {
         const base = skillBasePath(item.project.slug, item.skill.slug, multi)
         return {
           slug: item.skill.slug,
@@ -284,15 +311,81 @@ function callSkillTool(
           uri: `skill://${base}/SKILL.md`,
           files: item.active.files.map((f) => f.path),
         }
-      })
-    )
-  const slug = String(args?.slug ?? "").trim()
-  const projectSlug = args?.project ? String(args.project).trim() : undefined
+      }),
+      ...external.map(({ link, skill }) => ({
+        slug: skill.frontmatter.name,
+        source: "upstream",
+        connection: link.conn.slug,
+        ...(multi ? { project: link.project.slug } : {}),
+        description: skill.frontmatter.description,
+        uri: skill.uri,
+        files:
+          skill.resources === "dynamic"
+            ? "dynamic"
+            : skill.resources
+                .filter((resource) => resource.uri !== skill.uri)
+                .map((resource) =>
+                  resource.uri.slice(skill.uri.lastIndexOf("/") + 1)
+                ),
+      })),
+    ])
+  }
+  if (!slug && !uri) return text("Pass a skill slug or upstream URI", true)
   const found = skills.filter(
     (item) =>
       item.skill.slug === slug &&
       (!projectSlug || item.project.slug === projectSlug)
   )
+  if (uri || connection || (!found.length && links.length && !args?.version)) {
+    if (args?.version)
+      return text("Upstream skills do not have local versions", true)
+    try {
+      const candidates = links.filter(
+        (link) =>
+          (!connection || link.conn.slug === connection) &&
+          (!projectSlug || link.project.slug === projectSlug)
+      )
+      let skill: Awaited<ReturnType<typeof getFederatedSkill>>
+      if (uri) {
+        skill = await getFederatedSkill(candidates, uri)
+      } else {
+        const matches = (await listFederatedSkills(candidates)).filter(
+          (entry) => entry.skill.frontmatter.name === slug
+        )
+        if (matches.length > 1)
+          return text(
+            `Skill ${slug} is served at several upstream URIs; pass its exact URI`,
+            true
+          )
+        skill = matches[0]?.skill
+      }
+      if (!skill) return text(`Upstream skill ${uri || slug} not found`, true)
+      const target = file ? federatedSkillFile(skill.uri, file) : skill.uri
+      if (!target)
+        return text("Pass a relative path within the skill directory", true)
+      if (
+        skill.resources !== "dynamic" &&
+        !skill.resources.some((r) => r.uri === target)
+      )
+        return text(
+          `File ${file || "SKILL.md"} not found in skill ${skill.frontmatter.name}`,
+          true
+        )
+      const result = await readFederatedResource(candidates, target)
+      const content = result?.contents[0]
+      if (result?.contents.length !== 1 || content?.uri !== target)
+        return text(
+          `Upstream resource ${target} did not return the requested file`,
+          true
+        )
+      return {
+        ...text("text" in content ? content.text : content),
+        _meta: { source: "upstream", connection: result.link.conn.slug },
+      }
+    } catch {
+      return text(`Could not read upstream skill ${uri || slug}`, true)
+    }
+  }
   if (found.length > 1)
     return text(
       `skill ${slug} exists in several projects (${found.map((r) => r.project.slug).join(", ")}); pass the project`,
@@ -313,18 +406,16 @@ function callSkillTool(
       true
     )
 
-  const requestedFile = args?.file
-    ? String(args.file).trim().replace(/^\/+/, "")
-    : undefined
+  const requestedFile = file
   if (!requestedFile || requestedFile === "SKILL.md")
     return text(renderSkillMd(item.skill.slug, ver))
-  const file = ver.files.find((f) => f.path === requestedFile)
-  if (!file)
+  const localFile = ver.files.find((f) => f.path === requestedFile)
+  if (!localFile)
     return text(
       `file ${requestedFile} not found in skill ${slug} v${ver.version} (available: ${ver.files.map((f) => f.path).join(", ") || "none"})`,
       true
     )
-  return text(file.content)
+  return text(localFile.content)
 }
 
 // Every tool the token reaches, with the names consumers call. full keeps long names whole
@@ -361,7 +452,10 @@ async function catalog(
     tools.push(
       ...secretTools(new Set(agentSecrets.map((r) => r.project.id)).size > 1)
     )
-  if (skills.length)
+  if (
+    skills.length ||
+    (await listFederatedSkills(federationLinks(access.links))).length
+  )
     tools.push(...skillTools(isMultiProjectTarget(access.target)))
   for (const r of results) {
     if (r.status === "fulfilled") tools.push(...r.value)
@@ -470,13 +564,17 @@ async function invokeTool(
       agentSecrets,
       `token ${access.token.name}`
     )
-  if (skills.length && (name === LIST_SKILLS || name === GET_SKILL))
+  if (name === LIST_SKILLS || name === GET_SKILL) {
+    const links = federationLinks(access.links)
+    if (!skills.length && !links.length) return deny()
     return callSkillTool(
       name,
       args,
       skills,
+      links,
       isMultiProjectTarget(access.target)
     )
+  }
   if (!link) return deny()
   let tool = name.slice(link.prefix.length)
   if (`${link.prefix}${tool}`.length >= MAX_NAME) {
@@ -557,13 +655,15 @@ function registerSkillHandlers(server: Server) {
   server.setRequestHandler(ListSkillsRequestSchema, (req) => {
     const { access, skills } = currentRequest()
     const multi = isMultiProjectTarget(access.target)
+    const links = federationLinks(access.links)
     return auditMcp(
       access,
       { tool: req.method, mode: "skills", args: req.params },
-      () => {
-        const entries = skills.map((item) =>
-          buildMcpSkillEntry(item, item.active, multi)
-        )
+      async () => {
+        const entries = [
+          ...skills.map((item) => buildMcpSkillEntry(item, item.active, multi)),
+          ...(await listFederatedSkills(links)).map((entry) => entry.skill),
+        ]
         const page = paginate(entries, req.params?.cursor)
         return {
           resultType: "complete" as const,
@@ -579,23 +679,27 @@ function registerSkillHandlers(server: Server) {
   server.setRequestHandler(GetSkillRequestSchema, (req) => {
     const { access, skills } = currentRequest()
     const multi = isMultiProjectTarget(access.target)
+    const links = federationLinks(access.links)
     return auditMcp(
       access,
       { tool: req.method, mode: "skills", args: req.params },
-      () => {
+      async () => {
         const { uri } = req.params
         const match = resolveSkillUri(skills, multi, uri)
-        if (match?.relPath !== "SKILL.md")
+        const entry =
+          match?.relPath === "SKILL.md"
+            ? buildMcpSkillEntry(
+                match.item,
+                match.version,
+                multi,
+                match.pinned ? match.version.version : undefined
+              )
+            : await getFederatedSkill(links, uri)
+        if (!entry)
           throw new McpError(
             ErrorCode.InvalidParams,
             `No skill is served at ${uri}`
           )
-        const entry = buildMcpSkillEntry(
-          match.item,
-          match.version,
-          multi,
-          match.pinned ? match.version.version : undefined
-        )
         return {
           resultType: "complete" as const,
           skill: entry,
@@ -609,11 +713,12 @@ function registerSkillHandlers(server: Server) {
   server.setRequestHandler(ListResourcesRequestSchema, (req) => {
     const { access, skills } = currentRequest()
     const multi = isMultiProjectTarget(access.target)
+    const links = federationLinks(access.links)
     return auditMcp(
       access,
       { tool: req.method, mode: "skills", args: req.params },
-      () => {
-        const all = skills.flatMap((item) => {
+      async () => {
+        const local = skills.flatMap((item) => {
           const base = skillBasePath(item.project.slug, item.skill.slug, multi)
           return [
             {
@@ -632,7 +737,10 @@ function registerSkillHandlers(server: Server) {
             })),
           ]
         })
-        const page = paginate(all, req.params?.cursor)
+        const page = paginate(
+          [...local, ...(await listFederatedResources(links))],
+          req.params?.cursor
+        )
         return {
           resources: page.items,
           ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
@@ -644,20 +752,24 @@ function registerSkillHandlers(server: Server) {
   server.setRequestHandler(ReadResourceRequestSchema, (req) => {
     const { access, skills } = currentRequest()
     const multi = isMultiProjectTarget(access.target)
+    const links = federationLinks(access.links)
     return auditMcp(
       access,
       { tool: req.method, mode: "skills", args: req.params },
-      () => {
+      async () => {
         const { uri } = req.params
         const file = readSkillFile(skills, multi, uri)
-        if (!file)
+        const contents = file
+          ? [file]
+          : (await readFederatedResource(links, uri))?.contents
+        if (!contents)
           throw new McpError(
             ErrorCode.InvalidParams,
             `No resource is served at ${uri}`
           )
         return {
           resultType: "complete" as const,
-          contents: [file],
+          contents,
           ttlMs: SKILL_CACHE_TTL_MS,
           cacheScope: "private" as const,
         }
@@ -668,18 +780,24 @@ function registerSkillHandlers(server: Server) {
   server.setRequestHandler(ReadResourceDirectoryRequestSchema, (req) => {
     const { access, skills } = currentRequest()
     const multi = isMultiProjectTarget(access.target)
+    const links = federationLinks(access.links)
     return auditMcp(
       access,
       { tool: req.method, mode: "skills", args: req.params },
-      () => {
+      async () => {
         const { uri, cursor } = req.params
         const children = readSkillDirectory(skills, multi, uri)
-        if (!children)
+        const external = children
+          ? undefined
+          : await readFederatedDirectory(links, uri, cursor)
+        if (!children && !external)
           throw new McpError(
             ErrorCode.InvalidParams,
             `${uri} is not a directory resource`
           )
-        const page = paginate(children, cursor)
+        const page = external
+          ? { items: external.resources, nextCursor: external.nextCursor }
+          : paginate(children ?? [], cursor)
         return {
           resultType: "complete" as const,
           resources: page.items,
@@ -727,7 +845,8 @@ function buildServer() {
         .filter((l) => l.conn.status === "connected")
         .map((l) => ({ prefix: l.prefix, name: l.conn.name })),
       secrets: agentSecrets.length > 0,
-      skills: skills.length > 0,
+      // Avoid blocking Code Mode tools/list on slow or offline upstream discovery.
+      skills: skills.length > 0 || federationLinks(access.links).length > 0,
     }
   }
 
