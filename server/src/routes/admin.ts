@@ -29,9 +29,19 @@ import type { StoredClientInfo } from "../mcp/oauth-provider.js"
 import { stdioAllowed } from "../mcp/stdio.js"
 import { plugins } from "../native/index.js"
 import { nativeFeatures } from "../native/oauth2.js"
+import { scriptConfig } from "../scripts-tools/schema.js"
+import {
+  activateScript,
+  publishScript,
+  scriptAt,
+  scriptEnv,
+  scriptRefs,
+  scriptVersions,
+} from "../scripts-tools/store.js"
 import { refsIn } from "../secrets/store.js"
 import {
   apiFields,
+  asRef,
   badRefs,
   commandLine,
   completeConnectionCredentials,
@@ -284,6 +294,61 @@ export const admin = new Hono<AdminEnv>()
   .patch("/connections/:id", async (c) => {
     const conn = await getConnection(c.req.param("id"))
     if (!conn) return c.json({ error: "connection not found" }, 404)
+    if (conn.kind === "script") {
+      const body = await c.req.json()
+      const renamed = rename.strict().safeParse(body)
+      if (renamed.success) {
+        const row = db
+          .update(connection)
+          .set(renamed.data)
+          .where(eq(connection.id, conn.id))
+          .returning()
+          .get()
+        return c.json(publicConnection(row))
+      }
+      const input = scriptConfig
+        .extend({
+          version: z
+            .string()
+            .regex(/^[1-9]\d{0,6}\.(?:0|[1-9]\d{0,6})$/)
+            .optional(),
+          baseVersion: z.string().optional(),
+        })
+        .safeParse(body)
+      if (!input.success)
+        return c.json({ error: z.prettifyError(input.error) }, 400)
+      const current = db
+        .select()
+        .from(connection)
+        .where(eq(connection.id, conn.id))
+        .get()
+      if (!current) return c.json({ error: "connection not found" }, 404)
+      const { version, baseVersion, tools, allowedHosts, env } = input.data
+      if (baseVersion && baseVersion !== current.activeScriptVersion)
+        return c.json(
+          { error: "The active version changed; reload before publishing" },
+          409
+        )
+      const previous = scriptEnv(
+        scriptAt(current.id, current.activeScriptVersion)
+      )
+      const next =
+        env === undefined
+          ? previous
+          : Object.fromEntries(
+              Object.entries(env).map(([name, value]) => [
+                name,
+                value || previous[name] || "",
+              ])
+            )
+      const config = { tools, allowedHosts, env: next }
+      const missing = badRefs(scriptRefs(config), current.projectId ?? "")
+      if (missing.length) return c.json({ error: refError(missing) }, 400)
+      const updated = publishScript(current, config, version)
+      if (!updated)
+        return c.json({ error: "script version already exists" }, 409)
+      return c.json(publicConnection(updated))
+    }
     if (conn.kind === "stdio") {
       const input = stdioFields
         .partial()
@@ -561,6 +626,46 @@ export const admin = new Hono<AdminEnv>()
         return c.json({ error: err.message }, err.status)
       throw err
     }
+  })
+  .get("/connections/:id/script-versions", async (c) => {
+    const conn = await getConnection(c.req.param("id"))
+    if (conn?.kind !== "script")
+      return c.json({ error: "script connection not found" }, 404)
+    const versions = scriptVersions(conn.id)
+    const active = versions.find(
+      (row) => row.version === conn.activeScriptVersion
+    )
+    const env = Object.fromEntries(
+      Object.entries(scriptEnv(active)).map(([key, value]) => [
+        key,
+        asRef(value) ?? "",
+      ])
+    )
+    return c.json({
+      activeVersion: conn.activeScriptVersion,
+      config: active && {
+        tools: active.tools,
+        allowedHosts: active.allowedHosts,
+        env,
+      },
+      versions: versions.map(({ version, createdAt }) => ({
+        version,
+        createdAt,
+      })),
+    })
+  })
+  .post("/connections/:id/script-versions/:version/activate", async (c) => {
+    const conn = await getConnection(c.req.param("id"))
+    if (conn?.kind !== "script")
+      return c.json({ error: "script connection not found" }, 404)
+    const version = scriptAt(conn.id, c.req.param("version"))
+    if (!version) return c.json({ error: "script version not found" }, 404)
+    const missing = badRefs(
+      scriptRefs({ tools: version.tools, env: scriptEnv(version) }),
+      conn.projectId ?? ""
+    )
+    if (missing.length) return c.json({ error: refError(missing) }, 400)
+    return c.json(publicConnection(activateScript(conn, version.version)))
   })
   .get("/connections/:id/tools", async (c) => {
     const conn = await getConnection(c.req.param("id"))

@@ -24,6 +24,8 @@ import {
   requestApproval,
 } from "../approvals.js"
 import { callNativeTool, nativeTools } from "../native/index.js"
+import { callScriptTool } from "../scripts-tools/run.js"
+import { scriptTools } from "../scripts-tools/store.js"
 import {
   currentValue,
   logAccess,
@@ -127,6 +129,7 @@ async function upstreamTools(link: Link): Promise<Tool[]> {
       inputSchema,
     }))
   if (link.conn.kind === "native") return nativeTools(link.conn)
+  if (link.conn.kind === "script") return scriptTools(link.conn)
   const key = link.conn.updatedAt.getTime()
   const hit = listCache.get(link.conn.id)
   if (hit && hit.key === key && Date.now() - hit.at < LIST_TTL_MS)
@@ -654,6 +657,7 @@ async function invokeTool(
     return callOperation(link.conn, op, args)
   }
   if (link.conn.kind === "native") return callNativeTool(link.conn, tool, args)
+  if (link.conn.kind === "script") return callScriptTool(link, tool, args)
   return withUpstream(
     link.conn,
     (client) =>

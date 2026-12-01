@@ -103,7 +103,8 @@ export type Connection = {
   projectId: string
   slug: string
   name: string
-  kind: "mcp" | "api" | "stdio" | "native"
+  kind: "mcp" | "api" | "stdio" | "native" | "script"
+  activeScriptVersion: string | null
   url: string
   authHeader: string | null
   authPrefix: string | null
@@ -143,6 +144,24 @@ export type Connection = {
   // Tools that wait for an admin's approval on each call.
   approvalTools: string[]
   approvalRules: ApprovalRule[]
+}
+
+export type ScriptConfig = {
+  tools: {
+    name: string
+    description: string
+    inputSchema: Record<string, unknown>
+    code: string
+    readOnly?: boolean
+  }[]
+  allowedHosts: string[]
+  env: Record<string, string>
+}
+
+export type ScriptHistory = {
+  activeVersion: string
+  config: ScriptConfig
+  versions: { version: string; createdAt: string }[]
 }
 
 export type Scope = {

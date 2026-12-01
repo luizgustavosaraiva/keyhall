@@ -36,8 +36,19 @@ const upstream = createServer((req, res) => {
     method: req.method,
     url: req.url,
     auth: req.headers["x-api-key"],
+    authorization: req.headers.authorization,
+  }
+  if (req.url === "/script-redirect") {
+    res.writeHead(302, {
+      location: `http://localhost:${upstream.address().port}/outside`,
+    })
+    return res.end()
   }
   res.setHeader("content-type", "application/json")
+  if (req.url.startsWith("/script-fixture"))
+    return res.end(
+      JSON.stringify({ token: req.headers.authorization, path: req.url })
+    )
   res.end(JSON.stringify({ ok: true, path: req.url }))
 })
 
@@ -272,6 +283,7 @@ before(async () => {
       KEYHALL_GOOGLE_CLIENT_SECRET: "login-secret",
       KEYHALL_GOOGLE_BASE: `http://127.0.0.1:${googleServer.address().port}`,
       KEYHALL_APPROVAL_WAIT_SECONDS: "2",
+      KEYHALL_ALLOW_LOCAL_HTTP: "true",
       KEYHALL_TELEGRAM_API: `http://127.0.0.1:${hookServer.address().port}/tg`,
       KEYHALL_SLACK_RESPONSE_ORIGIN: `http://127.0.0.1:${hookServer.address().port}`,
     },
@@ -807,6 +819,195 @@ describe("keyhall", () => {
       arguments: { name: "ECHO_KEY" },
     })
     assert.match(got.result.content[0].text, /s3cret-v2/)
+  })
+
+  test("Custom Tools validate input, isolate credentials, and publish and roll back versions", async () => {
+    const origin = `http://127.0.0.1:${upstream.address().port}`
+    const key = await call("/api/admin/secrets", {
+      method: "POST",
+      admin: true,
+      body: {
+        projectId: "prj-default",
+        name: "SCRIPT_KEY",
+        value: "script-fixture-token",
+        agentAccess: false,
+      },
+    })
+    assert.equal(key.status, 201, key.text)
+    const inputSchema = {
+      type: "object",
+      properties: { a: { type: "number" } },
+      required: ["a"],
+      additionalProperties: false,
+    }
+    const tools = [
+      {
+        name: "add",
+        description: "Add one",
+        inputSchema,
+        code: "const x: number = args.a + 1; return x",
+        readOnly: true,
+      },
+      {
+        name: "request",
+        description: "HTTP result",
+        inputSchema: { type: "object" },
+        code: `return { result: await http("${origin}/script-fixture?token={{secret:SCRIPT_KEY}}", {
+          headers: { Authorization: "Bearer {{env:API_KEY}}" }
+        }), call: typeof call, env: typeof env, fetch: typeof fetch }`,
+      },
+      {
+        name: "blocked",
+        description: "Blocked host",
+        inputSchema: { type: "object" },
+        code: `return await http("http://localhost:${upstream.address().port}/outside")`,
+      },
+      {
+        name: "redirect",
+        description: "Blocked redirect",
+        inputSchema: { type: "object" },
+        code: `return await http("${origin}/script-redirect")`,
+      },
+      {
+        name: "undeclared",
+        description: "Unapproved reference",
+        inputSchema: { type: "object" },
+        code: `return await http("${origin}/script-fixture", { headers: { Authorization: args.token } })`,
+      },
+    ]
+    const config = {
+      tools,
+      allowedHosts: ["127.0.0.1"],
+      env: { API_KEY: "{{secret:SCRIPT_KEY}}", LITERAL: "private-fixture" },
+    }
+    const created = await call("/api/admin/connections", {
+      method: "POST",
+      admin: true,
+      body: {
+        kind: "script",
+        name: "Custom",
+        slug: "custom",
+        projectId: "prj-default",
+        ...config,
+      },
+    })
+    assert.equal(created.status, 201, created.text)
+    const path = `/api/admin/connections/${created.json.id}`
+    const history = () => call(`${path}/script-versions`, { admin: true })
+    const invoke = async (name, args = {}, token = tokens.project) =>
+      (
+        await mcp(token, "tools/call", {
+          name: `custom__${name}`,
+          arguments: args,
+        })
+      ).result
+    try {
+      assert.equal(created.json.activeScriptVersion, "1.0")
+      const listed = (await mcp(tokens.project, "tools/list")).result.tools
+      assert.equal(
+        listed.find((t) => t.name === "custom__add").annotations.readOnlyHint,
+        true
+      )
+      assert.equal((await invoke("add", { a: 2 })).content[0].text, "3")
+      assert.match(
+        (await invoke("add", { a: "2" })).content[0].text,
+        /Invalid tool arguments/
+      )
+      assert.equal((await invoke("add", { a: 1 }, tokens.scope)).isError, true)
+      const http = await invoke("request")
+      assert.ok(!http.isError, http.isError ? http.content[0].text : undefined)
+      assert.equal(lastUpstream.authorization, "Bearer script-fixture-token")
+      assert.equal(
+        lastUpstream.url,
+        "/script-fixture?token=script-fixture-token"
+      )
+      const result = JSON.parse(http.content[0].text)
+      assert.equal(result.result.status, 200)
+      for (const name of ["env", "fetch", "call"])
+        assert.equal(result[name], "undefined")
+      assert.ok(!http.content[0].text.includes("script-fixture-token"))
+      assert.match(
+        (await invoke("blocked")).content[0].text,
+        /host is not allowed/
+      )
+      assert.match(
+        (await invoke("redirect")).content[0].text,
+        /host is not allowed/
+      )
+      assert.match(
+        (await invoke("undeclared", { token: "{{secret:ECHO_KEY}}" }))
+          .content[0].text,
+        /secret reference/
+      )
+      const codeToken = await call("/api/admin/tokens", {
+        method: "POST",
+        admin: true,
+        body: {
+          name: "custom-code",
+          target: { kind: "project", id: "prj-default" },
+          mode: "code",
+        },
+      })
+      const code = await mcp(codeToken.json.key, "tools/call", {
+        name: "execute",
+        arguments: {
+          code: 'const a: number = 4; return await call("custom__add", { a })',
+        },
+      })
+      assert.equal(code.result.content[0].text, "5")
+      const published = await call(path, {
+        method: "PATCH",
+        admin: true,
+        body: {
+          ...config,
+          tools: [{ ...tools[0], code: "return args.a + 2" }],
+          env: {},
+        },
+      })
+      assert.equal(published.status, 200, published.text)
+      assert.equal(published.json.activeScriptVersion, "1.1")
+      assert.equal((await invoke("add", { a: 2 })).content[0].text, "4")
+      assert.deepEqual(
+        (await history()).json.versions.map((v) => v.version),
+        ["1.1", "1.0"]
+      )
+      assert.equal(
+        (
+          await call(`/api/admin/secrets/${key.json.id}`, {
+            method: "DELETE",
+            admin: true,
+          })
+        ).status,
+        409
+      )
+      const duplicate = await call(path, {
+        method: "PATCH",
+        admin: true,
+        body: { ...config, version: "1.0" },
+      })
+      assert.equal(duplicate.status, 409)
+      const rolledBack = await call(`${path}/script-versions/1.0/activate`, {
+        method: "POST",
+        admin: true,
+      })
+      assert.equal(rolledBack.json.activeScriptVersion, "1.0")
+      assert.equal((await history()).json.config.env.LITERAL, "")
+      assert.equal((await invoke("add", { a: 2 })).content[0].text, "3")
+    } finally {
+      assert.equal(
+        (await call(path, { method: "DELETE", admin: true })).status,
+        204
+      )
+      assert.equal(
+        (
+          await call(`/api/admin/secrets/${key.json.id}`, {
+            method: "DELETE",
+            admin: true,
+          })
+        ).status,
+        204
+      )
+    }
   })
 
   test("tools that need approval wait for an admin", async () => {

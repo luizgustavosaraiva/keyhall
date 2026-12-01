@@ -8,6 +8,7 @@ import {
   uniqueIndex,
 } from "drizzle-orm/sqlite-core"
 import type { ApprovalRule } from "../approval-rules.js"
+import type { ScriptTool } from "../scripts-tools/schema.js"
 import { user } from "./auth-schema.js"
 
 const timestamps = {
@@ -53,7 +54,7 @@ export const connection = sqliteTable(
     projectId: text("project_id").references(() => project.id),
     slug: text("slug").notNull(),
     name: text("name").notNull(),
-    kind: text("kind", { enum: ["mcp", "api", "stdio", "native"] })
+    kind: text("kind", { enum: ["mcp", "api", "stdio", "native", "script"] })
       .default("mcp")
       .notNull(),
     // mcp: server endpoint. api: base URL, prepended to the spec's paths.
@@ -90,6 +91,7 @@ export const connection = sqliteTable(
       native?: string
       features?: string[]
     }>(),
+    activeScriptVersion: text("active_script_version"),
     // Legacy rules, used until the connection has been saved with conditional rules.
     approvalTools: text("approval_tools", { mode: "json" }).$type<
       string[] | null
@@ -451,4 +453,23 @@ export const mcpTask = sqliteTable(
     index("mcp_task_token_created_idx").on(t.tokenId, t.createdAt, t.id),
     index("mcp_task_expires_idx").on(t.expiresAt),
   ]
+)
+
+// Published tool definitions and credentials are immutable; the connection selects one version.
+export const scriptVersion = sqliteTable(
+  "script_version",
+  {
+    connectionId: text("connection_id")
+      .notNull()
+      .references(() => connection.id, { onDelete: "cascade" }),
+    version: text("version").notNull(),
+    seq: integer("seq").notNull(),
+    tools: text("tools", { mode: "json" }).$type<ScriptTool[]>().notNull(),
+    allowedHosts: text("allowed_hosts", { mode: "json" })
+      .$type<string[]>()
+      .notNull(),
+    secretEnc: text("secret_enc").notNull(),
+    createdAt: timestamps.createdAt,
+  },
+  (t) => [primaryKey({ columns: [t.connectionId, t.version] })]
 )
