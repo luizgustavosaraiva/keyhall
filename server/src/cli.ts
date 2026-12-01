@@ -10,6 +10,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs"
+import { isIP } from "node:net"
 import { homedir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import { parseArgs } from "node:util"
@@ -93,13 +94,29 @@ async function main() {
   const host = values.host ?? process.env.HOST ?? "127.0.0.1"
   const data = resolve(values["data-dir"] ?? join(homedir(), ".keyhall"))
   mkdirSync(data, { mode: 0o700, recursive: true })
-  process.env.DATABASE_PATH ??= join(data, "keyhall.db")
+  const database = join(data, "keyhall.db")
+  if (values["data-dir"] !== undefined) process.env.DATABASE_PATH = database
+  else process.env.DATABASE_PATH ??= database
   process.env.KEYHALL_ENCRYPTION_KEY ??= localSecret(
     join(data, "encryption.key")
   )
   process.env.BETTER_AUTH_SECRET ??= localSecret(join(data, "auth.secret"))
   process.env.HOST = host
   process.env.PORT = port
+  if (Number(port) !== 0) {
+    const browserHost =
+      host === "0.0.0.0" ? "127.0.0.1" : host === "::" ? "::1" : host
+    const origin = (name: string) =>
+      `http://${isIP(name) === 6 ? `[${name}]` : name}:${Number(port)}`
+    const localUrl = origin(browserHost)
+    process.env.BETTER_AUTH_URL ??= localUrl
+    const trusted = new Set([localUrl])
+    if (["127.0.0.1", "::1", "localhost"].includes(browserHost)) {
+      trusted.add(origin("127.0.0.1"))
+      trusted.add(origin("localhost"))
+    }
+    process.env.TRUSTED_ORIGINS ??= [...trusted].join(",")
+  }
 
   // Read configuration, migrate, and start only after the local defaults are set.
   const { listeningUrl, server } = await import("./index.js")
