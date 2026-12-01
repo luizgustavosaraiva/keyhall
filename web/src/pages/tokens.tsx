@@ -6,6 +6,7 @@ import {
   MoreHorizontalIcon,
   PlusIcon,
   ShieldAlertIcon,
+  ShieldCheckIcon,
   Trash2Icon,
 } from "lucide-react"
 import { type FormEvent, useState } from "react"
@@ -44,21 +45,28 @@ import { useI18n } from "@/lib/i18n"
 
 type Level = Token["target"]["kind"]
 type Mode = Token["mode"]
+type AdminPolicy = "direct" | "provisioner"
+type TokenKind = "data" | "admin"
 type Expiry = "never" | "30" | "90" | "365"
 type Snippet = "claude" | "json" | "curl" | "secrets"
 
-function snippet(kind: Snippet, endpoint: string, key: string) {
+function snippet(
+  kind: Snippet,
+  endpoint: string,
+  key: string,
+  serverName = "keyhall"
+) {
   if (kind === "secrets") {
     const base = endpoint.replace(/\/mcp$/, "/api/secrets")
     return `# list the secrets this token reaches\ncurl ${base} -H "Authorization: Bearer ${key}"\n\n# read one\ncurl ${base}/NAME -H "Authorization: Bearer ${key}"`
   }
   if (kind === "claude")
-    return `claude mcp add --transport http --scope user keyhall ${endpoint} \\\n  --header "Authorization: Bearer ${key}"`
+    return `claude mcp add --transport http --scope user ${serverName} ${endpoint} \\\n  --header "Authorization: Bearer ${key}"`
   if (kind === "json")
     return JSON.stringify(
       {
         mcpServers: {
-          keyhall: {
+          [serverName]: {
             type: "http",
             url: endpoint,
             headers: { Authorization: `Bearer ${key}` },
@@ -96,13 +104,17 @@ export function Tokens({
   const org = view?.org
   const client = member ? meApi : api
   const [creating, setCreating] = useState(false)
-  const [created, setCreated] = useState<{ key: string }>()
+  const [created, setCreated] = useState<{ key: string; admin?: boolean }>()
+  const [tokenKind, setTokenKind] = useState<TokenKind>("data")
+  const [adminPolicy, setAdminPolicy] = useState<AdminPolicy>("provisioner")
   const [level, setLevel] = useState<Level>("scope")
   const [expiry, setExpiry] = useState<Expiry>("never")
   const [mode, setMode] = useState<Mode>("code")
   const [shown, setShown] = useState<Snippet>("claude")
   const [pending, setPending] = useState(false)
   const [editingSettings, setEditingSettings] = useState<Token>()
+  const [editAdminPolicy, setEditAdminPolicy] =
+    useState<AdminPolicy>("provisioner")
   const orgScopes = scopes.filter((s) => s.orgId === org?.id)
   const viewScopes: Pick<Scope, "id" | "name">[] =
     member?.scopes ??
@@ -127,6 +139,8 @@ export function Tokens({
   }
 
   function openCreate() {
+    setTokenKind("data")
+    setAdminPolicy("provisioner")
     setLevel(
       member
         ? "member"
@@ -143,9 +157,17 @@ export function Tokens({
     setCreating(true)
   }
 
+  function changeTokenKind(next: TokenKind) {
+    setTokenKind(next)
+    if (next === "admin" && level !== "project" && level !== "org") {
+      setLevel(view?.project || org?.projects.length ? "project" : "org")
+    }
+  }
+
   async function create(e: FormEvent<HTMLFormElement>) {
     e.preventDefault()
     const form = new FormData(e.currentTarget)
+    const isAdminToken = !member && tokenKind === "admin"
     const id =
       level === "member"
         ? member?.id
@@ -159,11 +181,13 @@ export function Tokens({
           name: form.get("name"),
           target: { kind: level, id },
           expiresInDays: expiry === "never" ? undefined : Number(expiry),
-          mode,
+          mode: isAdminToken ? "tools" : mode,
+          ...(isAdminToken ? { adminPolicy } : {}),
           rateLimitPerMin: member ? undefined : formRateLimit(form),
         },
       })
-      setCreated({ key })
+      setCreated({ key, admin: isAdminToken })
+      setShown("claude")
       reload()
     } catch (err) {
       toast.error((err as Error).message)
@@ -206,10 +230,15 @@ export function Tokens({
     try {
       await api(`/tokens/${editingSettings.id}`, {
         method: "PATCH",
-        body: {
-          rateLimitPerMin,
-          approvalElicitation: form.has("approvalElicitation"),
-        },
+        body: editingSettings.adminPolicy
+          ? {
+              rateLimitPerMin,
+              adminPolicy: editAdminPolicy,
+            }
+          : {
+              rateLimitPerMin,
+              approvalElicitation: form.has("approvalElicitation"),
+            },
       })
       setEditingSettings(undefined)
       reload()
@@ -221,6 +250,7 @@ export function Tokens({
   }
 
   const endpoint = `${window.location.origin}/mcp`
+  const adminEndpoint = `${window.location.origin}/mcp/admin`
   const expired = (tk: Token) =>
     !!tk.expiresAt && new Date(tk.expiresAt) < new Date()
 
@@ -285,7 +315,15 @@ export function Tokens({
                 <StatusPill tone="neutral" dot={false}>
                   {describe(tk.target)}
                 </StatusPill>
-                {tk.mode === "code" && (
+                {tk.adminPolicy && (
+                  <StatusPill tone="warning" dot={false}>
+                    <ShieldCheckIcon className="size-3" />
+                    {tk.adminPolicy === "direct"
+                      ? t("tokens.adminBadgeDirect")
+                      : t("tokens.adminBadgeProvisioner")}
+                  </StatusPill>
+                )}
+                {!tk.adminPolicy && tk.mode === "code" && (
                   <StatusPill tone="neutral" dot={false}>
                     <BracesIcon className="size-3" />
                     {t("tokens.modeCode")}
@@ -326,14 +364,21 @@ export function Tokens({
                   <MoreHorizontalIcon />
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end" className="w-60">
-                  <DropdownMenuItem onClick={() => switchMode(tk)}>
-                    {tk.mode === "code" ? <ListIcon /> : <BracesIcon />}
-                    {tk.mode === "code"
-                      ? t("tokens.toTools")
-                      : t("tokens.toCode")}
-                  </DropdownMenuItem>
+                  {!tk.adminPolicy && (
+                    <DropdownMenuItem onClick={() => switchMode(tk)}>
+                      {tk.mode === "code" ? <ListIcon /> : <BracesIcon />}
+                      {tk.mode === "code"
+                        ? t("tokens.toTools")
+                        : t("tokens.toCode")}
+                    </DropdownMenuItem>
+                  )}
                   {!member && (
-                    <DropdownMenuItem onClick={() => setEditingSettings(tk)}>
+                    <DropdownMenuItem
+                      onClick={() => {
+                        setEditAdminPolicy(tk.adminPolicy ?? "provisioner")
+                        setEditingSettings(tk)
+                      }}
+                    >
                       <GaugeIcon />
                       {t("tokens.editSettings")}
                     </DropdownMenuItem>
@@ -380,17 +425,37 @@ export function Tokens({
               </div>
               <div className="flex flex-col gap-3">
                 <span className="text-sm font-medium">{t("tokens.useIt")}</span>
+                {created.admin && (
+                  <span className="text-muted-foreground text-xs">
+                    {t("tokens.adminEndpointHint")}
+                  </span>
+                )}
                 <Segmented
                   value={shown}
                   onChange={setShown}
-                  options={[
-                    { value: "claude", label: "Claude Code" },
-                    { value: "json", label: "mcpServers JSON" },
-                    { value: "curl", label: "curl" },
-                    { value: "secrets", label: "Secrets" },
-                  ]}
+                  options={
+                    created.admin
+                      ? [
+                          { value: "claude", label: "Claude Code" },
+                          { value: "json", label: "mcpServers JSON" },
+                          { value: "curl", label: "curl" },
+                        ]
+                      : [
+                          { value: "claude", label: "Claude Code" },
+                          { value: "json", label: "mcpServers JSON" },
+                          { value: "curl", label: "curl" },
+                          { value: "secrets", label: "Secrets" },
+                        ]
+                  }
                 />
-                <CodeBlock value={snippet(shown, endpoint, created.key)} />
+                <CodeBlock
+                  value={snippet(
+                    shown,
+                    created.admin ? adminEndpoint : endpoint,
+                    created.key,
+                    created.admin ? "keyhall-admin" : "keyhall"
+                  )}
+                />
               </div>
               <DialogFooter>
                 <Button
@@ -415,6 +480,31 @@ export function Tokens({
                     required
                   />
                 </Field>
+                {!member && (
+                  <Field>
+                    <FieldLabel>{t("tokens.kind")}</FieldLabel>
+                    <Segmented
+                      aria-label={t("tokens.kind")}
+                      value={tokenKind}
+                      onChange={changeTokenKind}
+                      options={[
+                        { value: "data", label: t("tokens.kindData") },
+                        { value: "admin", label: t("tokens.kindAdmin") },
+                      ]}
+                    />
+                    <FieldDescription>
+                      {tokenKind === "admin"
+                        ? t("tokens.kindAdminHint")
+                        : t("tokens.kindDataHint")}
+                    </FieldDescription>
+                  </Field>
+                )}
+                {!member && tokenKind === "admin" && (
+                  <p className="bg-warning/12 dark:text-warning flex gap-2 rounded-xl px-3 py-2 text-xs text-amber-800">
+                    <ShieldAlertIcon className="size-4 shrink-0" />
+                    {t("tokens.adminWarning")}
+                  </p>
+                )}
                 <Field>
                   <FieldLabel>{t("tokens.access")}</FieldLabel>
                   <Segmented
@@ -427,14 +517,22 @@ export function Tokens({
                             { value: "member", label: t("tokens.levelMember") },
                             { value: "scope", label: t("tokens.levelScope") },
                           ]
-                        : [
-                            { value: "scope", label: t("tokens.levelScope") },
-                            {
-                              value: "project",
-                              label: t("tokens.levelProject"),
-                            },
-                            { value: "org", label: t("tokens.levelOrg") },
-                          ]
+                        : tokenKind === "admin"
+                          ? [
+                              {
+                                value: "project",
+                                label: t("tokens.levelProject"),
+                              },
+                              { value: "org", label: t("tokens.levelOrg") },
+                            ]
+                          : [
+                              { value: "scope", label: t("tokens.levelScope") },
+                              {
+                                value: "project",
+                                label: t("tokens.levelProject"),
+                              },
+                              { value: "org", label: t("tokens.levelOrg") },
+                            ]
                     }
                   />
                   <FieldDescription>
@@ -450,12 +548,13 @@ export function Tokens({
                     }
                   </FieldDescription>
                 </Field>
-                {(level === "project" || level === "org") && (
-                  <p className="bg-warning/12 dark:text-warning flex gap-2 rounded-xl px-3 py-2 text-xs text-amber-800">
-                    <ShieldAlertIcon className="size-4 shrink-0" />
-                    {t("tokens.broadWarning")}
-                  </p>
-                )}
+                {tokenKind !== "admin" &&
+                  (level === "project" || level === "org") && (
+                    <p className="bg-warning/12 dark:text-warning flex gap-2 rounded-xl px-3 py-2 text-xs text-amber-800">
+                      <ShieldAlertIcon className="size-4 shrink-0" />
+                      {t("tokens.broadWarning")}
+                    </p>
+                  )}
                 {level === "project" && org && (
                   <Field>
                     <FieldLabel htmlFor="t-project">
@@ -494,23 +593,49 @@ export function Tokens({
                     )}
                   </Field>
                 )}
-                <Field>
-                  <FieldLabel>{t("tokens.mode")}</FieldLabel>
-                  <Segmented
-                    aria-label={t("tokens.mode")}
-                    value={mode}
-                    onChange={setMode}
-                    options={[
-                      { value: "code", label: t("tokens.modeCode") },
-                      { value: "tools", label: t("tokens.modeTools") },
-                    ]}
-                  />
-                  <FieldDescription>
-                    {mode === "code"
-                      ? t("tokens.modeCodeHint")
-                      : t("tokens.modeToolsHint")}
-                  </FieldDescription>
-                </Field>
+                {!member && tokenKind === "admin" ? (
+                  <Field>
+                    <FieldLabel>{t("tokens.adminPolicy")}</FieldLabel>
+                    <Segmented
+                      aria-label={t("tokens.adminPolicy")}
+                      value={adminPolicy}
+                      onChange={setAdminPolicy}
+                      options={[
+                        {
+                          value: "provisioner",
+                          label: t("tokens.adminPolicyProvisioner"),
+                        },
+                        {
+                          value: "direct",
+                          label: t("tokens.adminPolicyDirect"),
+                        },
+                      ]}
+                    />
+                    <FieldDescription>
+                      {adminPolicy === "direct"
+                        ? t("tokens.adminPolicyDirectHint")
+                        : t("tokens.adminPolicyProvisionerHint")}
+                    </FieldDescription>
+                  </Field>
+                ) : (
+                  <Field>
+                    <FieldLabel>{t("tokens.mode")}</FieldLabel>
+                    <Segmented
+                      aria-label={t("tokens.mode")}
+                      value={mode}
+                      onChange={setMode}
+                      options={[
+                        { value: "code", label: t("tokens.modeCode") },
+                        { value: "tools", label: t("tokens.modeTools") },
+                      ]}
+                    />
+                    <FieldDescription>
+                      {mode === "code"
+                        ? t("tokens.modeCodeHint")
+                        : t("tokens.modeToolsHint")}
+                    </FieldDescription>
+                  </Field>
+                )}
                 {!member && <RateLimitField id="t-create-limit" />}
                 <Field>
                   <FieldLabel>{t("tokens.expiry")}</FieldLabel>
@@ -565,21 +690,47 @@ export function Tokens({
                 id="t-edit-limit"
                 value={editingSettings.rateLimitPerMin}
               />
-              <Field orientation="horizontal">
-                <Checkbox
-                  id="t-approval-elicitation"
-                  name="approvalElicitation"
-                  defaultChecked={editingSettings.approvalElicitation}
-                />
-                <div className="flex flex-col gap-0.5">
-                  <FieldLabel htmlFor="t-approval-elicitation">
-                    {t("tokens.approvalElicitation")}
-                  </FieldLabel>
+              {editingSettings.adminPolicy ? (
+                <Field>
+                  <FieldLabel>{t("tokens.adminPolicy")}</FieldLabel>
+                  <Segmented
+                    aria-label={t("tokens.adminPolicy")}
+                    value={editAdminPolicy}
+                    onChange={setEditAdminPolicy}
+                    options={[
+                      {
+                        value: "provisioner",
+                        label: t("tokens.adminPolicyProvisioner"),
+                      },
+                      {
+                        value: "direct",
+                        label: t("tokens.adminPolicyDirect"),
+                      },
+                    ]}
+                  />
                   <FieldDescription>
-                    {t("tokens.approvalElicitationHelp")}
+                    {editAdminPolicy === "direct"
+                      ? t("tokens.adminPolicyDirectHint")
+                      : t("tokens.adminPolicyProvisionerHint")}
                   </FieldDescription>
-                </div>
-              </Field>
+                </Field>
+              ) : (
+                <Field orientation="horizontal">
+                  <Checkbox
+                    id="t-approval-elicitation"
+                    name="approvalElicitation"
+                    defaultChecked={editingSettings.approvalElicitation}
+                  />
+                  <div className="flex flex-col gap-0.5">
+                    <FieldLabel htmlFor="t-approval-elicitation">
+                      {t("tokens.approvalElicitation")}
+                    </FieldLabel>
+                    <FieldDescription>
+                      {t("tokens.approvalElicitationHelp")}
+                    </FieldDescription>
+                  </div>
+                </Field>
+              )}
               <DialogFooter>
                 <Button
                   type="button"

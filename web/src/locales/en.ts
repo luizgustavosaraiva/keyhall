@@ -709,6 +709,28 @@ export const en = {
   "tokens.approvalElicitation": "Delegate approval to the MCP client",
   "tokens.approvalElicitationHelp":
     "This token lets the MCP client approve its own calls. Enable only for a client you trust to ask an admin.",
+  "tokens.adminBadgeDirect": "Admin MCP · Direct",
+  "tokens.adminBadgeProvisioner": "Admin MCP · Provisioner",
+  "tokens.adminEndpointHint":
+    "Control-plane endpoint for Admin MCP tokens (cannot be used on /mcp).",
+  "tokens.adminPolicy": "Admin policy",
+  "tokens.adminPolicyDirect": "Direct",
+  "tokens.adminPolicyDirectHint":
+    "Immediate control-plane actions within the token's scope.",
+  "tokens.adminPolicyProvisioner": "Provisioner",
+  "tokens.adminPolicyProvisionerHint":
+    "Recommended for agents that provision connections via catalog and vault references.",
+  "tokens.adminWarning":
+    "Control-plane tokens only work on /mcp/admin and can list and provision connections in the chosen scope. They cannot call data-plane tools or read secrets.",
+  "tokens.kind": "Token type",
+  "tokens.kindAdmin": "Admin MCP",
+  "tokens.kindAdminHint":
+    "Control plane (/mcp/admin) for managing connections and inspecting the catalog.",
+  "tokens.kindData": "MCP (tools & secrets)",
+  "tokens.kindDataHint":
+    "Data plane (/mcp) for calling connected tools and reading allowed secrets.",
+  "authorize.adminWarning":
+    "This client is requesting Admin MCP (/mcp/admin) control-plane access. It will be able to inspect and provision connections in the chosen target.",
   "notify.field.signingSecret": "Signing secret",
   "notify.callbackUrl": "Approval callback URL",
   "notify.callbackTelegram":

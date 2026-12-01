@@ -716,6 +716,28 @@ export const pt: Record<keyof typeof en, string> = {
   "tokens.approvalElicitation": "Delegar aprovação ao cliente MCP",
   "tokens.approvalElicitationHelp":
     "Este token permite que o cliente MCP aprove as próprias chamadas. Ative apenas para clientes em que você confia para consultar um admin.",
+  "tokens.adminBadgeDirect": "Admin MCP · Direto",
+  "tokens.adminBadgeProvisioner": "Admin MCP · Provisionador",
+  "tokens.adminEndpointHint":
+    "Endpoint do plano de controle para tokens Admin MCP (não funciona em /mcp).",
+  "tokens.adminPolicy": "Política admin",
+  "tokens.adminPolicyDirect": "Direto",
+  "tokens.adminPolicyDirectHint":
+    "Ações imediatas no plano de controle dentro do alvo escolhido.",
+  "tokens.adminPolicyProvisioner": "Provisionador",
+  "tokens.adminPolicyProvisionerHint":
+    "Recomendado para agentes que provisionam conexões pelo catálogo e referências do cofre.",
+  "tokens.adminWarning":
+    "Tokens do plano de controle funcionam apenas em /mcp/admin e podem listar e provisionar conexões no alvo escolhido. Eles não executam tools de dados nem leem secrets.",
+  "tokens.kind": "Tipo de token",
+  "tokens.kindAdmin": "Admin MCP",
+  "tokens.kindAdminHint":
+    "Plano de controle (/mcp/admin) para gerenciar conexões e consultar o catálogo.",
+  "tokens.kindData": "MCP (tools e secrets)",
+  "tokens.kindDataHint":
+    "Plano de dados (/mcp) para chamar tools conectadas e ler secrets liberados.",
+  "authorize.adminWarning":
+    "Este cliente está pedindo acesso ao plano de controle Admin MCP (/mcp/admin). Ele poderá inspecionar e provisionar conexões no alvo escolhido.",
   "notify.field.signingSecret": "Segredo de assinatura",
   "notify.callbackUrl": "URL de callback para aprovações",
   "notify.callbackTelegram":

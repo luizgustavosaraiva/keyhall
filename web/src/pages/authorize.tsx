@@ -24,6 +24,7 @@ import { useI18n } from "@/lib/i18n"
 
 type Level = Token["target"]["kind"]
 type Mode = Token["mode"]
+type AdminPolicy = "direct" | "provisioner"
 
 // The authorization request as the MCP client sent it (client_id, redirect_uri, PKCE, state).
 const request = () =>
@@ -49,6 +50,7 @@ export function Authorize({ member = false }: { member?: boolean }) {
   const [client, setClient] = useState<{
     client: string
     redirectHost: string
+    admin?: boolean
   }>()
   const [error, setError] = useState<string>()
   const [orgs, setOrgs] = useState<Org[]>([])
@@ -56,11 +58,20 @@ export function Authorize({ member = false }: { member?: boolean }) {
   const [orgId, setOrgId] = useState<string>()
   const [level, setLevel] = useState<Level>("scope")
   const [mode, setMode] = useState<Mode>("code")
+  const [adminPolicy, setAdminPolicy] = useState<AdminPolicy>("provisioner")
   const [pending, setPending] = useState(false)
 
   useEffect(() => {
-    post<{ client: string; redirectHost: string }>("/check", request())
-      .then(setClient)
+    let isAdminRequest = false
+    post<{ client: string; redirectHost: string; admin?: boolean }>(
+      "/check",
+      request()
+    )
+      .then((info) => {
+        isAdminRequest = !!info.admin
+        setClient(info)
+        if (info.admin) setLevel("project")
+      })
       .catch((err: Error) => setError(err.message))
     if (member) {
       meApi<Reach[]>("/reach")
@@ -78,7 +89,7 @@ export function Authorize({ member = false }: { member?: boolean }) {
         setOrgs(o)
         setScopes(s)
         setOrgId(o[0]?.id)
-        if (!s.length) setLevel("project")
+        if (!s.length || isAdminRequest) setLevel("project")
       })
       .catch((err: Error) => setError(err.message))
   }, [member])
@@ -106,10 +117,18 @@ export function Authorize({ member = false }: { member?: boolean }) {
               ? orgId
               : String(form?.get(level === "project" ? "project" : "scope")),
       }
+      const isAdminControlPlane = !!client?.admin
       if (approve) door.open()
       const { redirect } = await post<{ redirect: string }>(
         approve ? "/approve" : "/deny",
-        approve ? { request: request(), target, mode } : { request: request() }
+        approve
+          ? {
+              request: request(),
+              target,
+              mode: isAdminControlPlane ? "tools" : mode,
+              ...(isAdminControlPlane ? { adminPolicy } : {}),
+            }
+          : { request: request() }
       )
       window.location.href = redirect
     } catch (err) {
@@ -140,6 +159,12 @@ export function Authorize({ member = false }: { member?: boolean }) {
           }}
         >
           <FieldGroup>
+            {client.admin && (
+              <p className="bg-warning/12 dark:text-warning flex gap-2 rounded-xl px-3 py-2 text-xs text-amber-800">
+                <ShieldAlertIcon className="size-4 shrink-0" />
+                {t("authorize.adminWarning")}
+              </p>
+            )}
             {orgs.length > 1 && (
               <Field>
                 <FieldLabel htmlFor="o-org">{t("authorize.org")}</FieldLabel>
@@ -163,11 +188,16 @@ export function Authorize({ member = false }: { member?: boolean }) {
                         { value: "member", label: t("tokens.levelMember") },
                         { value: "scope", label: t("tokens.levelScope") },
                       ]
-                    : [
-                        { value: "scope", label: t("tokens.levelScope") },
-                        { value: "project", label: t("tokens.levelProject") },
-                        { value: "org", label: t("tokens.levelOrg") },
-                      ]
+                    : client.admin
+                      ? [
+                          { value: "project", label: t("tokens.levelProject") },
+                          { value: "org", label: t("tokens.levelOrg") },
+                        ]
+                      : [
+                          { value: "scope", label: t("tokens.levelScope") },
+                          { value: "project", label: t("tokens.levelProject") },
+                          { value: "org", label: t("tokens.levelOrg") },
+                        ]
                 }
               />
               <FieldDescription>
@@ -181,7 +211,7 @@ export function Authorize({ member = false }: { member?: boolean }) {
                 }
               </FieldDescription>
             </Field>
-            {(level === "project" || level === "org") && (
+            {!client.admin && (level === "project" || level === "org") && (
               <p className="bg-warning/12 dark:text-warning flex gap-2 rounded-xl px-3 py-2 text-xs text-amber-800">
                 <ShieldAlertIcon className="size-4 shrink-0" />
                 {t("tokens.broadWarning")}
@@ -204,7 +234,7 @@ export function Authorize({ member = false }: { member?: boolean }) {
                 />
               </Field>
             )}
-            {level === "scope" && (
+            {!client.admin && level === "scope" && (
               <Field>
                 <FieldLabel htmlFor="o-scope">{t("tokens.scope")}</FieldLabel>
                 <Choice
@@ -225,23 +255,49 @@ export function Authorize({ member = false }: { member?: boolean }) {
                 )}
               </Field>
             )}
-            <Field>
-              <FieldLabel>{t("tokens.mode")}</FieldLabel>
-              <Segmented
-                aria-label={t("tokens.mode")}
-                value={mode}
-                onChange={setMode}
-                options={[
-                  { value: "code", label: t("tokens.modeCode") },
-                  { value: "tools", label: t("tokens.modeTools") },
-                ]}
-              />
-              <FieldDescription>
-                {mode === "code"
-                  ? t("tokens.modeCodeHint")
-                  : t("tokens.modeToolsHint")}
-              </FieldDescription>
-            </Field>
+            {client.admin ? (
+              <Field>
+                <FieldLabel>{t("tokens.adminPolicy")}</FieldLabel>
+                <Segmented
+                  aria-label={t("tokens.adminPolicy")}
+                  value={adminPolicy}
+                  onChange={setAdminPolicy}
+                  options={[
+                    {
+                      value: "provisioner",
+                      label: t("tokens.adminPolicyProvisioner"),
+                    },
+                    {
+                      value: "direct",
+                      label: t("tokens.adminPolicyDirect"),
+                    },
+                  ]}
+                />
+                <FieldDescription>
+                  {adminPolicy === "direct"
+                    ? t("tokens.adminPolicyDirectHint")
+                    : t("tokens.adminPolicyProvisionerHint")}
+                </FieldDescription>
+              </Field>
+            ) : (
+              <Field>
+                <FieldLabel>{t("tokens.mode")}</FieldLabel>
+                <Segmented
+                  aria-label={t("tokens.mode")}
+                  value={mode}
+                  onChange={setMode}
+                  options={[
+                    { value: "code", label: t("tokens.modeCode") },
+                    { value: "tools", label: t("tokens.modeTools") },
+                  ]}
+                />
+                <FieldDescription>
+                  {mode === "code"
+                    ? t("tokens.modeCodeHint")
+                    : t("tokens.modeToolsHint")}
+                </FieldDescription>
+              </Field>
+            )}
             {error && <FieldError>{error}</FieldError>}
             <div className="grid grid-cols-2 gap-3">
               <Button

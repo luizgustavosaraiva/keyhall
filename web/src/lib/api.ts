@@ -252,6 +252,8 @@ export type Token = {
   target: { kind: "org" | "project" | "scope" | "member"; id: string }
   // "code": the client sees search and execute (Code Mode); "tools": every tool.
   mode: "tools" | "code"
+  // Non-null for control-plane Admin MCP tokens (/mcp/admin).
+  adminPolicy?: "direct" | "provisioner" | null
   rateLimitPerMin?: number | null
   approvalElicitation?: boolean
   expiresAt: string | null

@@ -1,13 +1,16 @@
 import { randomUUID } from "node:crypto"
-import { UnauthorizedError } from "@modelcontextprotocol/sdk/client/auth.js"
 import { and, eq, inArray, isNull, ne, sql } from "drizzle-orm"
 import { Hono } from "hono"
 import * as z from "zod"
-import { tokenCanElicit, tokenRateLimit, toolMode } from "../access.js"
-import { fetchSpec, operations, parseSpec } from "../api/openapi.js"
-import { rulesFor } from "../approval-rules.js"
+import {
+  adminPolicyOf,
+  parseAdminPermission,
+  tokenCanElicit,
+  tokenRateLimit,
+  toolMode,
+} from "../access.js"
 import { auth } from "../auth.js"
-import { catalogEntry, catalogIcon, publicCatalog } from "../catalog.js"
+import { catalogIcon, publicCatalog } from "../catalog.js"
 import { decrypt, encrypt } from "../crypto.js"
 import { db } from "../db/index.js"
 import {
@@ -22,185 +25,47 @@ import {
   secret,
   skill,
 } from "../db/schema.js"
-import {
-  ConnectionOAuthProvider,
-  type StoredClientInfo,
-} from "../mcp/oauth-provider.js"
+import type { StoredClientInfo } from "../mcp/oauth-provider.js"
 import { stdioAllowed, stopStdio } from "../mcp/stdio.js"
-import { hasAuthHeader, withUpstream } from "../mcp/upstream.js"
-import { nativeTools, plugins } from "../native/index.js"
+import { plugins } from "../native/index.js"
+import { nativeFeatures } from "../native/oauth2.js"
+import { refsIn } from "../secrets/store.js"
 import {
-  authorizationUrl,
-  checkTokens,
-  nativeAccount,
-  nativeFeatures,
-} from "../native/oauth2.js"
-import type { NativePlugin } from "../native/types.js"
-import { missingRefs, refsIn } from "../secrets/store.js"
+  apiFields,
+  badRefs,
+  commandLine,
+  connectConnection,
+  connectionInput,
+  createConnection,
+  getConnection,
+  httpUrl,
+  knownFeatures,
+  listConnections,
+  listConnectionTools,
+  nativeUrl,
+  oauthClientInput,
+  publicConnection,
+  refError,
+  remoteHeaders,
+  ServiceError,
+  slug,
+  stdioFields,
+  storedRefs,
+  uploadedSpec,
+} from "../services/connections.js"
 import { type AdminEnv, requireAdmin } from "./middleware.js"
 
-// Slugs become tool prefixes and URL parts: no "__" and no uppercase.
-export const slug = z
-  .string()
-  .regex(
-    /^[a-z0-9]+(-[a-z0-9]+)*$/,
-    "use lowercase letters, numbers and hyphens"
-  )
+export { slug }
 
-const httpUrl = z.url({ protocol: /^https?$/ })
-
-// "keyhall" is the prefix of keyhall's own tools (vault).
-const connectionSlug = slug.refine(
-  (v) => v !== "keyhall",
-  "keyhall is reserved"
-)
-
-// {{secret:…}} references that don't exist in the project (or the organization).
-const badRefs = (values: string[], projectId: string) =>
-  values.flatMap((v) => missingRefs(v, projectId))
-const refError = (names: string[]) =>
-  `secret not found: ${[...new Set(names)].join(", ")}`
-
-// A value that is only a vault reference (may go to the panel; it's not secret).
-const WHOLE_REF = /^\{\{\s*secret:[^}]+\}\}$/
-const asRef = (value: string | undefined) =>
-  value && WHOLE_REF.test(value.trim()) ? value.trim() : null
-
-// A header value that is a reference, optionally after an auth scheme ("Bearer {{secret:KEY}}").
-const SCHEME_REF = /^(?:[A-Za-z]+ )?\{\{\s*secret:[^}]+\}\}$/
-const asSchemeRef = (value: string) =>
-  SCHEME_REF.test(value.trim()) ? value.trim() : null
-
-// API connection fields that can change later (the key never goes back to the panel).
-const apiFields = z.object({
-  authHeader: z.string().min(1).default("Authorization"),
-  authPrefix: z.string().default("Bearer "),
-  secret: z.string().min(1),
-  specUrl: httpUrl.optional(),
-  // The spec itself, uploaded as a JSON file: e.g. a trimmed copy with only the routes to expose.
-  spec: z.string().max(10_000_000).optional(),
-})
-
-// An uploaded spec replaces the URL: it stays as sent until another file or a URL comes.
-function uploadedSpec(data: { spec?: string; specUrl?: string }) {
-  if (data.spec === undefined) return {}
-  if (data.specUrl)
-    throw new Error("send the spec as a URL or as a file, not both")
-  const spec = parseSpec(data.spec)
-  if (!Object.keys(spec.paths as object).length)
-    throw new Error("the spec has no paths")
-  return { spec, specUrl: null }
-}
-
-// Local MCP server in the mcpServers format (Claude Code, Claude Desktop, Cursor):
-// { command, args, env }. env values are encrypted.
-const stdioFields = z.object({
-  command: z.string().min(1),
-  args: z.array(z.string()).default([]),
-  env: z
-    .record(z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/), z.string())
-    .default({}),
-})
-
-// Native plugin: field values (secret ones may be vault references) and the features on.
-const nativeFields = z.object({
-  native: z.string().refine((id) => id in plugins, "unknown native plugin"),
-  fields: z.record(z.string(), z.string().trim()).default({}),
-  // Taken from the catalog entry when there is one.
-  features: z.array(z.string()).default([]),
-})
-
-// Features the plugin knows, in its own order.
-const knownFeatures = (plugin: NativePlugin, list: string[]) =>
-  plugin.features.map((f) => f.id).filter((id) => list.includes(id))
-
-const fieldErrors = (plugin: NativePlugin, values: Record<string, string>) =>
-  plugin.fields.filter((f) => !values[f.name]).map((f) => f.name)
-
-// Display line, e.g. "google · gmail, drive".
-const nativeUrl = (plugin: NativePlugin, features: string[]) =>
-  `${plugin.id} · ${features.join(", ")}`
-
-// A catalog entry fixes the features: one service per connection.
-const entryFeatures = (data: { plugin?: string }) => {
-  const entry = catalogEntry(data.plugin)
-  return entry?.connect.kind === "native" ? entry.connect.features : undefined
-}
-
-// Catalog entry the connection came from; unknown slugs are refused.
-const pluginSlug = z
-  .string()
-  .refine((s) => !!catalogEntry(s), "unknown catalog entry")
-  .optional()
-
-// Fixed headers sent to a remote MCP server on every request, e.g. a key in Authorization
-// for servers that don't use OAuth. Values are encrypted and may hold vault references.
-const headerName = z
-  .string()
-  .regex(/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/, "invalid header name")
-const remoteHeaders = z
-  .record(headerName, z.string())
-  .refine(
-    (h) =>
-      new Set(Object.keys(h).map((k) => k.toLowerCase())).size ===
-      Object.keys(h).length,
-    "duplicate header"
-  )
-
-// Display line: the command as it would be typed.
-const commandLine = (command: string, args: string[]) =>
-  [command, ...args].join(" ")
-
-// Static OAuth client for remote MCP servers that don't support dynamic client registration.
-// Values may hold {{secret:…}} vault references.
-const oauthClientInput = z.object({
-  clientId: z.string().trim().min(1),
-  clientSecret: z.string().trim().optional(),
-})
-
-const connectionInput = z.discriminatedUnion("kind", [
-  z.object({
-    kind: z.literal("mcp").default("mcp"),
-    projectId: z.string().min(1),
-    name: z.string().min(1),
-    slug: connectionSlug,
-    plugin: pluginSlug,
-    url: httpUrl,
-    headers: remoteHeaders
-      .refine((h) => Object.values(h).every(Boolean), "header without a value")
-      .default({}),
-    oauthClient: oauthClientInput.optional(),
-  }),
-  apiFields.extend({
-    kind: z.literal("api"),
-    projectId: z.string().min(1),
-    name: z.string().min(1),
-    slug: connectionSlug,
-    plugin: pluginSlug,
-    url: httpUrl,
-  }),
-  stdioFields.extend({
-    kind: z.literal("stdio"),
-    projectId: z.string().min(1),
-    name: z.string().min(1),
-    slug: connectionSlug,
-    plugin: pluginSlug,
-  }),
-  nativeFields.extend({
-    kind: z.literal("native"),
-    projectId: z.string().min(1),
-    name: z.string().min(1),
-    slug: connectionSlug,
-    plugin: pluginSlug,
-  }),
-])
+// "admin" is reserved for the /mcp/admin control-plane endpoint.
+const scopeSlug = slug.refine((v) => v !== "admin", "admin is reserved")
 
 const scopeInput = z.object({
   orgId: z.string().min(1),
   // null = organization scope (may combine connections from different projects).
   projectId: z.string().min(1).nullable(),
   name: z.string().min(1),
-  slug,
+  slug: scopeSlug,
   connectionIds: z.array(z.string()).default([]),
   secretIds: z.array(z.string()).default([]),
   skillIds: z.array(z.string()).default([]),
@@ -221,112 +86,13 @@ const tokenInput = z.object({
   expiresInDays: z.number().int().positive().optional(),
   mode: z.enum(["tools", "code"]).default("tools"),
   rateLimitPerMin: rateLimitInput,
+  adminPolicy: z.enum(["direct", "provisioner"]).optional(),
 })
 
 const nameSlug = z.object({ name: z.string().min(1), slug })
 
 // Renaming changes only the display name; the slug stays, since tool names use it.
 const rename = z.object({ name: z.string().trim().min(1) })
-
-// Stored connection texts that may hold {{secret:…}} references.
-function storedRefs(c: typeof connection.$inferSelect) {
-  if (c.kind === "api") return [decrypt<string>(c.secretEnc) ?? ""]
-  const refs = Object.values(decrypt<Record<string, string>>(c.secretEnc) ?? {})
-  if (c.kind === "mcp") {
-    const client = decrypt<StoredClientInfo>(c.clientInfoEnc)
-    if (client?.static) {
-      refs.push(client.client_id)
-      if (client.client_secret) refs.push(client.client_secret)
-    }
-  }
-  return refs
-}
-
-// Remote MCP with a static OAuth client: clientId goes back to the panel; clientSecret only
-// when it is a vault reference.
-function mcpOAuthPublic(c: typeof connection.$inferSelect) {
-  if (c.kind !== "mcp") return null
-  const client = decrypt<StoredClientInfo>(c.clientInfoEnc)
-  if (!client?.static) return null
-  return {
-    clientId: client.client_id,
-    clientSecretRef: asRef(client.client_secret),
-    hasSecret: !!client.client_secret,
-  }
-}
-
-// stdio env or remote MCP headers: names, and the values that are only a vault reference.
-function namedValues(c: typeof connection.$inferSelect) {
-  const values =
-    c.kind === "api" ? {} : (decrypt<Record<string, string>>(c.secretEnc) ?? {})
-  return {
-    names: Object.keys(values),
-    refs: Object.fromEntries(
-      Object.entries(values)
-        .map(([k, v]) => [k, c.kind === "mcp" ? asSchemeRef(v) : asRef(v)])
-        .filter(([, v]) => v)
-    ),
-  }
-}
-
-// Native plugin: values of fields that aren't secret go back to the panel; secret ones only
-// when they are a vault reference.
-function nativePublic(c: typeof connection.$inferSelect) {
-  if (c.kind !== "native") return null
-  const plugin = plugins[c.config?.native ?? ""]
-  if (!plugin) return null
-  const stored = decrypt<Record<string, string>>(c.secretEnc) ?? {}
-  return {
-    native: plugin.id,
-    fields: Object.fromEntries(
-      plugin.fields.map((f) => [
-        f.name,
-        f.secret ? asRef(stored[f.name]) : (stored[f.name] ?? ""),
-      ])
-    ),
-    features: nativeFeatures(c, plugin),
-    account: nativeAccount(c),
-  }
-}
-
-const publicConnection = (c: typeof connection.$inferSelect) => {
-  const named = namedValues(c)
-  return {
-    id: c.id,
-    slug: c.slug,
-    name: c.name,
-    kind: c.kind,
-    projectId: c.projectId,
-    url: c.url,
-    authHeader: c.authHeader,
-    authPrefix: c.authPrefix,
-    specUrl: c.specUrl,
-    // Where the API's tools come from: a URL fetched on save, or an uploaded file.
-    specSource: c.specUrl ? "url" : c.spec ? "file" : null,
-    hasSecret: !!c.secretEnc,
-    // Vault references aren't secret: they go back to the panel to fill the edit form.
-    secretRef:
-      c.kind === "api"
-        ? asRef(decrypt<string>(c.secretEnc) ?? undefined)
-        : null,
-    envRefs: c.kind === "stdio" ? named.refs : {},
-    command: c.command,
-    args: c.args,
-    // Variable and header names only; values never go back to the panel.
-    envNames: c.kind === "stdio" ? named.names : [],
-    headerNames: c.kind === "mcp" ? named.names : [],
-    headerRefs: c.kind === "mcp" ? named.refs : {},
-    oauthClient: mcpOAuthPublic(c),
-    plugin: c.plugin,
-    native: nativePublic(c),
-    // Tools that wait for an admin's approval on each call.
-    approvalTools: c.approvalTools ?? [],
-    approvalRules: rulesFor(c),
-    status: c.status,
-    lastError: c.lastError,
-    createdAt: c.createdAt,
-  }
-}
 
 // Connections a scope may include: its project's, or any project's in the organization.
 async function outOfReach(
@@ -423,119 +189,6 @@ export async function connectionsUsing(s: typeof secret.$inferSelect) {
         )
       )
   )
-}
-
-async function getConnection(id: string) {
-  const [c] = await db.select().from(connection).where(eq(connection.id, id))
-  return c
-}
-
-// API: (re)downloads the spec, if there's a URL. The key is only tested on use.
-async function connectApi(conn: typeof connection.$inferSelect) {
-  try {
-    const spec = conn.specUrl ? await fetchSpec(conn.specUrl) : conn.spec
-    await db
-      .update(connection)
-      .set({ spec, status: "connected", lastError: null })
-      .where(eq(connection.id, conn.id))
-    return { status: "connected" as const }
-  } catch (err) {
-    const message = err instanceof Error ? err.message : String(err)
-    await db
-      .update(connection)
-      .set({ status: "error", lastError: message })
-      .where(eq(connection.id, conn.id))
-    return { status: "error" as const, error: message }
-  }
-}
-
-// stdio: starts the process and lists tools to check it answers.
-async function connectStdio(conn: typeof connection.$inferSelect) {
-  try {
-    await withUpstream(conn, (client) => client.listTools())
-    await db
-      .update(connection)
-      .set({ status: "connected", lastError: null })
-      .where(eq(connection.id, conn.id))
-    return { status: "connected" as const }
-  } catch (err) {
-    stopStdio(conn.id)
-    const message = err instanceof Error ? err.message : String(err)
-    await db
-      .update(connection)
-      .set({ status: "error", lastError: message })
-      .where(eq(connection.id, conn.id))
-    return { status: "error" as const, error: message }
-  }
-}
-
-// Native: checks the stored tokens; without working ones, sends the admin to the consent page.
-async function connectNative(conn: typeof connection.$inferSelect) {
-  try {
-    const plugin = plugins[conn.config?.native ?? ""]
-    if (!plugin)
-      throw new Error(`unknown native plugin: ${conn.config?.native}`)
-    if (conn.tokensEnc) {
-      try {
-        await checkTokens(conn, plugin)
-        await db
-          .update(connection)
-          .set({ status: "connected", lastError: null })
-          .where(eq(connection.id, conn.id))
-        return { status: "connected" as const }
-      } catch {
-        // Revoked or expired: a new sign-in replaces the tokens.
-      }
-    }
-    const url = await authorizationUrl(conn, plugin)
-    return { status: "authorize" as const, authorizationUrl: url.toString() }
-  } catch (err) {
-    const message = err instanceof Error ? err.message : String(err)
-    await db
-      .update(connection)
-      .set({ status: "error", lastError: message })
-      .where(eq(connection.id, conn.id))
-    return { status: "error" as const, error: message }
-  }
-}
-
-// Tries to open a session with the upstream. If it asks for OAuth, returns the authorization URL.
-async function connect(conn: typeof connection.$inferSelect) {
-  if (conn.kind === "api") return connectApi(conn)
-  if (conn.kind === "stdio") return connectStdio(conn)
-  if (conn.kind === "native") return connectNative(conn)
-  const provider = new ConnectionOAuthProvider(conn)
-  // OAuth client registered with another callback (keyhall changed host): register again.
-  const info = provider.clientInformation()
-  if (
-    info &&
-    "redirect_uris" in info &&
-    !info.redirect_uris.includes(provider.redirectUrl)
-  ) {
-    await provider.invalidateCredentials("all")
-  }
-  try {
-    await withUpstream(conn, async () => {}, provider)
-    await db
-      .update(connection)
-      .set({ status: "connected", lastError: null })
-      .where(eq(connection.id, conn.id))
-    return { status: "connected" as const }
-  } catch (err) {
-    // On 401 the transport has already registered the client and built the authorization URL.
-    if (err instanceof UnauthorizedError && provider.authorizationUrl) {
-      return {
-        status: "authorize" as const,
-        authorizationUrl: provider.authorizationUrl.toString(),
-      }
-    }
-    const message = err instanceof Error ? err.message : String(err)
-    await db
-      .update(connection)
-      .set({ status: "error", lastError: message })
-      .where(eq(connection.id, conn.id))
-    return { status: "error" as const, error: message }
-  }
 }
 
 export const admin = new Hono<AdminEnv>()
@@ -681,134 +334,19 @@ export const admin = new Hono<AdminEnv>()
   })
 
   // Connections
-  .get("/connections", async (c) => {
-    const rows = await db.select().from(connection).orderBy(connection.name)
-    return c.json(rows.map(publicConnection))
-  })
+  .get("/connections", async (c) => c.json(await listConnections()))
   .post("/connections", async (c) => {
     const input = connectionInput.safeParse(await c.req.json())
     if (!input.success)
       return c.json({ error: z.prettifyError(input.error) }, 400)
-    if (input.data.kind === "stdio" && !stdioAllowed)
-      return c.json(
-        { error: "local connections are disabled (KEYHALL_ALLOW_STDIO=false)" },
-        403
-      )
-    const [dup] = await db
-      .select({ id: connection.id })
-      .from(connection)
-      .where(
-        and(
-          eq(connection.projectId, input.data.projectId),
-          eq(connection.slug, input.data.slug)
-        )
-      )
-    if (dup)
-      return c.json(
-        {
-          error: `a connection with identifier ${input.data.slug} already exists in this project`,
-        },
-        409
-      )
-    const data = input.data
-    const refs =
-      data.kind === "api"
-        ? [data.secret]
-        : data.kind === "native"
-          ? Object.values(data.fields)
-          : data.kind === "stdio"
-            ? Object.values(data.env)
-            : [
-                ...Object.values(data.headers),
-                ...(data.oauthClient
-                  ? [
-                      data.oauthClient.clientId,
-                      ...(data.oauthClient.clientSecret
-                        ? [data.oauthClient.clientSecret]
-                        : []),
-                    ]
-                  : []),
-              ]
-    const missing = badRefs(refs, data.projectId)
-    if (missing.length) return c.json({ error: refError(missing) }, 400)
-    let upload = {}
-    if (data.kind === "api")
-      try {
-        upload = uploadedSpec(data)
-      } catch (err) {
-        return c.json({ error: `spec: ${(err as Error).message}` }, 400)
-      }
-    if (data.kind === "native") {
-      const entry = catalogEntry(data.plugin)
-      if (
-        entry &&
-        (entry.connect.kind !== "native" ||
-          entry.connect.plugin !== data.native)
-      )
-        return c.json({ error: "catalog entry of another kind" }, 400)
-      const plugin = plugins[data.native] as NativePlugin
-      const empty = fieldErrors(plugin, data.fields)
-      if (empty.length)
-        return c.json({ error: `missing field: ${empty.join(", ")}` }, 400)
-      if (!knownFeatures(plugin, entryFeatures(data) ?? data.features).length)
-        return c.json({ error: "choose at least one feature" }, 400)
+    try {
+      const { connection: created } = await createConnection(input.data)
+      return c.json(created, 201)
+    } catch (err) {
+      if (err instanceof ServiceError)
+        return c.json({ error: err.message }, err.status)
+      throw err
     }
-    const values =
-      data.kind === "api"
-        ? (({ secret, spec: _, ...rest }) => ({
-            ...rest,
-            ...upload,
-            secretEnc: encrypt(secret),
-          }))(data)
-        : data.kind === "native"
-          ? (({ native, fields, features, ...rest }) => {
-              const plugin = plugins[native] as NativePlugin
-              const on = knownFeatures(plugin, entryFeatures(data) ?? features)
-              const values = Object.fromEntries(
-                plugin.fields.map((f) => [f.name, fields[f.name] ?? ""])
-              )
-              return {
-                ...rest,
-                url: nativeUrl(plugin, on),
-                config: { native, features: on },
-                secretEnc: encrypt(values),
-              }
-            })(data)
-          : data.kind === "stdio"
-            ? (({ env, ...rest }) => ({
-                ...rest,
-                url: commandLine(rest.command, rest.args),
-                secretEnc: encrypt(env),
-              }))(data)
-            : (({ headers, oauthClient, ...rest }) => ({
-                ...rest,
-                secretEnc: Object.keys(headers).length
-                  ? encrypt(headers)
-                  : null,
-                ...(oauthClient
-                  ? {
-                      clientInfoEnc: encrypt({
-                        client_id: oauthClient.clientId,
-                        ...(oauthClient.clientSecret
-                          ? { client_secret: oauthClient.clientSecret }
-                          : {}),
-                        static: true,
-                      } satisfies StoredClientInfo),
-                    }
-                  : {}),
-              }))(data)
-    const [row] = await db
-      .insert(connection)
-      .values({ id: randomUUID(), ...values })
-      .returning()
-    // API with a spec, stdio and remote MCP with a fixed key come out connected (or with the
-    // error). Remote MCP with OAuth and native plugins wait for the administrator to authorize.
-    if (
-      (row.kind !== "mcp" && row.kind !== "native") ||
-      (data.kind === "mcp" && hasAuthHeader(data.headers))
-    )
-      await connect(row)
-    return c.json(publicConnection((await getConnection(row.id)) ?? row), 201)
   })
   // Changes the key, header or spec of an API connection, or the command and env of a
   // stdio one, without removing it from scopes.
@@ -843,7 +381,7 @@ export const admin = new Hono<AdminEnv>()
         })
         .where(eq(connection.id, conn.id))
         .returning()
-      await connect(row)
+      await connectConnection(row)
       return c.json(publicConnection((await getConnection(row.id)) ?? row))
     }
     // Native: name, field values and features. Other values or features need a new consent
@@ -966,7 +504,7 @@ export const admin = new Hono<AdminEnv>()
         .set(updates)
         .where(eq(connection.id, conn.id))
         .returning()
-      if (reconnect && !reauthorize) await connect(row)
+      if (reconnect && !reauthorize) await connectConnection(row)
       return c.json(publicConnection((await getConnection(row.id)) ?? row))
     }
     const input = apiFields
@@ -989,7 +527,7 @@ export const admin = new Hono<AdminEnv>()
       .set({ ...rest, ...upload, ...(key ? { secretEnc: encrypt(key) } : {}) })
       .where(eq(connection.id, conn.id))
       .returning()
-    await connectApi(row)
+    await connectConnection(row)
     return c.json(publicConnection((await getConnection(row.id)) ?? row))
   })
   // Moves the connection to another project. It leaves project scopes other than the new one;
@@ -1074,26 +612,12 @@ export const admin = new Hono<AdminEnv>()
   .post("/connections/:id/connect", async (c) => {
     const conn = await getConnection(c.req.param("id"))
     if (!conn) return c.json({ error: "connection not found" }, 404)
-    // Reconnecting a stdio connection restarts the process.
-    if (conn.kind === "stdio") stopStdio(conn.id)
-    return c.json(await connect(conn))
+    return c.json(await connectConnection(conn, { restartStdio: true }))
   })
   .get("/connections/:id/tools", async (c) => {
     const conn = await getConnection(c.req.param("id"))
     if (!conn) return c.json({ error: "connection not found" }, 404)
-    const { tools } =
-      conn.kind === "api"
-        ? { tools: operations(conn) }
-        : conn.kind === "native"
-          ? { tools: nativeTools(conn) }
-          : await withUpstream(conn, (client) => client.listTools())
-    return c.json(
-      tools.map((t) => ({
-        name: t.name,
-        description: t.description,
-        inputSchema: t.inputSchema,
-      }))
-    )
+    return c.json(await listConnectionTools(conn))
   })
   .delete("/connections/:id", async (c) => {
     stopStdio(c.req.param("id"))
@@ -1229,7 +753,16 @@ export const admin = new Hono<AdminEnv>()
     return c.body(null, 204)
   })
   .patch("/scopes/:id", async (c) => {
-    const input = rename.safeParse(await c.req.json())
+    const body = await c.req.json()
+    if (
+      body &&
+      typeof body === "object" &&
+      "slug" in body &&
+      typeof body.slug === "string" &&
+      body.slug.trim().toLowerCase() === "admin"
+    )
+      return c.json({ error: "admin is reserved" }, 400)
+    const input = rename.safeParse(body)
     if (!input.success)
       return c.json({ error: z.prettifyError(input.error) }, 400)
     const [row] = await db
@@ -1245,32 +778,44 @@ export const admin = new Hono<AdminEnv>()
     return c.body(null, 204)
   })
 
-  // Consumer tokens (api-key plugin). permissions holds the target: { org | project | scope: [id] }.
-  // Tokens older than projects have { scope: [slug] }.
+  // Consumer and Admin MCP tokens (api-key plugin).
+  // Data-plane tokens: { org | project | scope: [id] }. Older tokens have { scope: [slug] }.
+  // Control-plane Admin MCP tokens: { admin: ["org:<id>" | "project:<id>"] }.
   .get("/tokens", async (c) => {
     const result = await auth.api.listApiKeys({ headers: c.req.raw.headers })
     const keys = Array.isArray(result) ? result : result.apiKeys
     const scopes = await db.select().from(scope)
     return c.json(
-      keys.map((k) => ({
-        id: k.id,
-        name: k.name,
-        start: k.start,
-        target: (() => {
-          const p = (k.permissions ?? {}) as Record<string, string[]>
-          if (p.org?.[0]) return { kind: "org", id: p.org[0] }
-          if (p.project?.[0]) return { kind: "project", id: p.project[0] }
-          const ref = p.scope?.[0]
-          const s = scopes.find((x) => x.id === ref || x.slug === ref)
-          return { kind: "scope", id: s?.id ?? ref ?? "" }
-        })(),
-        mode: toolMode(k.metadata),
-        rateLimitPerMin: tokenRateLimit(k.metadata),
-        approvalElicitation: tokenCanElicit(k.metadata),
-        expiresAt: k.expiresAt,
-        lastRequest: k.lastRequest,
-        createdAt: k.createdAt,
-      }))
+      keys.map((k) => {
+        const p = (k.permissions ?? {}) as Record<string, string[]>
+        const adminPerm = parseAdminPermission(p)
+        const target = adminPerm
+          ? adminPerm
+          : p.org?.[0]
+            ? { kind: "org" as const, id: p.org[0] }
+            : p.project?.[0]
+              ? { kind: "project" as const, id: p.project[0] }
+              : (() => {
+                  const ref = p.scope?.[0]
+                  const s = scopes.find((x) => x.id === ref || x.slug === ref)
+                  return { kind: "scope" as const, id: s?.id ?? ref ?? "" }
+                })()
+        return {
+          id: k.id,
+          name: k.name,
+          start: k.start,
+          target,
+          mode: adminPerm ? "tools" : toolMode(k.metadata),
+          adminPolicy: adminPerm
+            ? (adminPolicyOf(k.metadata) ?? "provisioner")
+            : null,
+          rateLimitPerMin: tokenRateLimit(k.metadata),
+          approvalElicitation: tokenCanElicit(k.metadata),
+          expiresAt: k.expiresAt,
+          lastRequest: k.lastRequest,
+          createdAt: k.createdAt,
+        }
+      })
     )
   })
   .post("/tokens", async (c) => {
@@ -1278,6 +823,12 @@ export const admin = new Hono<AdminEnv>()
     if (!input.success)
       return c.json({ error: z.prettifyError(input.error) }, 400)
     const { kind, id } = input.data.target
+    const { adminPolicy } = input.data
+    if (adminPolicy && kind !== "org" && kind !== "project")
+      return c.json(
+        { error: "admin MCP tokens require an org or project target" },
+        400
+      )
     const table = { org: organization, project, scope }[kind]
     const [exists] = await db
       .select({ id: table.id })
@@ -1288,11 +839,19 @@ export const admin = new Hono<AdminEnv>()
       body: {
         name: input.data.name,
         userId: c.get("session").user.id,
-        permissions: { [kind]: [id] },
-        metadata: {
-          mode: input.data.mode,
-          rateLimitPerMin: input.data.rateLimitPerMin,
-        },
+        permissions: adminPolicy
+          ? { admin: [`${kind}:${id}`] }
+          : { [kind]: [id] },
+        metadata: adminPolicy
+          ? {
+              mode: "tools",
+              adminPolicy,
+              rateLimitPerMin: input.data.rateLimitPerMin,
+            }
+          : {
+              mode: input.data.mode,
+              rateLimitPerMin: input.data.rateLimitPerMin,
+            },
         expiresIn: input.data.expiresInDays
           ? input.data.expiresInDays * 86_400
           : null,
@@ -1308,11 +867,37 @@ export const admin = new Hono<AdminEnv>()
         mode: z.enum(["tools", "code"]).optional(),
         rateLimitPerMin: rateLimitInput,
         approvalElicitation: z.boolean().optional(),
+        adminPolicy: z.enum(["direct", "provisioner"]).optional(),
       })
       .refine((patch) => Object.keys(patch).length > 0, "no token changes")
       .safeParse(await c.req.json())
     if (!input.success)
       return c.json({ error: z.prettifyError(input.error) }, 400)
+    // Prevent setting adminPolicy on non-admin tokens (or switching mode on admin tokens).
+    if (input.data.adminPolicy !== undefined || input.data.mode !== undefined) {
+      const [existing] = await db
+        .select({ permissions: apikey.permissions })
+        .from(apikey)
+        .where(
+          and(
+            eq(apikey.id, c.req.param("id")),
+            eq(apikey.referenceId, c.get("session").user.id),
+            eq(apikey.configId, "default")
+          )
+        )
+      if (!existing) return c.json({ error: "token not found" }, 404)
+      const perms = existing.permissions
+        ? (JSON.parse(existing.permissions) as Record<string, string[]>)
+        : null
+      const isAdminToken = !!parseAdminPermission(perms)
+      if (input.data.adminPolicy !== undefined && !isAdminToken)
+        return c.json(
+          { error: "adminPolicy can only be updated on admin MCP tokens" },
+          400
+        )
+      if (input.data.mode !== undefined && isAdminToken)
+        return c.json({ error: "admin MCP tokens always use tools mode" }, 400)
+    }
     // Apply the patch in one statement so simultaneous mode and limit edits compose.
     // Older API keys can have a JSON object serialized twice.
     const metadata = sql`case when json_valid(${apikey.metadata}) then case json_type(${apikey.metadata})

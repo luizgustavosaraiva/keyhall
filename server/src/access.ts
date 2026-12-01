@@ -36,8 +36,27 @@ export type Link = {
 // execute, with tools called from code. Stored in the api-key metadata; older tokens list tools.
 export type ToolMode = "tools" | "code"
 
+export type AdminPolicy = "direct" | "provisioner"
+
 export const toolMode = (metadata: unknown): ToolMode =>
   (metadata as { mode?: unknown } | null)?.mode === "code" ? "code" : "tools"
+
+export function adminPolicyOf(metadata: unknown): AdminPolicy | null {
+  const policy = (metadata as { adminPolicy?: unknown } | null)?.adminPolicy
+  return policy === "direct" || policy === "provisioner" ? policy : null
+}
+
+export function parseAdminPermission(
+  permissions: Record<string, string[]> | null | undefined
+): { kind: "org" | "project"; id: string } | undefined {
+  const raw = permissions?.admin?.[0]
+  if (!raw) return undefined
+  if (raw.startsWith("org:") && raw.length > 4)
+    return { kind: "org", id: raw.slice(4) }
+  if (raw.startsWith("project:") && raw.length > 8)
+    return { kind: "project", id: raw.slice(8) }
+  return undefined
+}
 
 export function tokenRateLimit(metadata: unknown): number | null {
   const limit = (metadata as { rateLimitPerMin?: unknown } | null)
@@ -65,6 +84,27 @@ export type Access = {
     approvalElicitation: boolean
   }
 }
+
+export type AdminMcpTarget =
+  | { kind: "org"; org: typeof organization.$inferSelect }
+  | { kind: "project"; project: typeof project.$inferSelect }
+
+export type AdminMcpAccess = {
+  target: AdminMcpTarget
+  policy: AdminPolicy
+  token: {
+    id: string
+    name: string
+    userId: string
+    email: string
+    rateLimitPerMin: number | null
+  }
+}
+
+export type TokenResolution<T> =
+  | { status: "ok"; access: T }
+  | { status: "invalid" }
+  | { status: "forbidden" }
 
 const SEP = "__"
 
@@ -220,27 +260,79 @@ export async function linksFor(target: Target): Promise<Link[]> {
   }))
 }
 
-// Verifies the token (Authorization: Bearer kh_...) and returns its target and reachable connections.
-export async function resolveToken(key: string): Promise<Access | undefined> {
+// Verifies a data-plane token (Authorization: Bearer kh_...), rejecting control-plane admin tokens.
+export async function resolveTokenStatus(
+  key: string
+): Promise<TokenResolution<Access>> {
   const { valid, key: apiKey } = await auth.api.verifyApiKey({ body: { key } })
-  if (!valid || !apiKey) return undefined
-  const owner = await findTokenOwner(
-    apiKey.referenceId,
-    apiKey.permissions as Record<string, string[]> | null
-  )
-  if (!owner) return undefined
+  if (!valid || !apiKey) return { status: "invalid" }
+  const permissions = apiKey.permissions as Record<string, string[]> | null
+  if (permissions?.admin?.length) return { status: "forbidden" }
+  const owner = await findTokenOwner(apiKey.referenceId, permissions)
+  if (!owner) return { status: "invalid" }
   return {
-    target: owner.target,
-    links: await linksFor(owner.target),
-    mode: toolMode(apiKey.metadata),
-    token: {
-      id: apiKey.id,
-      name: apiKey.name ?? apiKey.id,
-      userId: apiKey.referenceId,
-      email: owner.email,
-      rateLimitPerMin: tokenRateLimit(apiKey.metadata),
-      approvalElicitation:
-        owner.role === "admin" && tokenCanElicit(apiKey.metadata),
+    status: "ok",
+    access: {
+      target: owner.target,
+      links: await linksFor(owner.target),
+      mode: toolMode(apiKey.metadata),
+      token: {
+        id: apiKey.id,
+        name: apiKey.name ?? apiKey.id,
+        userId: apiKey.referenceId,
+        email: owner.email,
+        rateLimitPerMin: tokenRateLimit(apiKey.metadata),
+        approvalElicitation:
+          owner.role === "admin" && tokenCanElicit(apiKey.metadata),
+      },
+    },
+  }
+}
+
+export async function resolveToken(key: string): Promise<Access | undefined> {
+  const res = await resolveTokenStatus(key)
+  return res.status === "ok" ? res.access : undefined
+}
+
+// Verifies a control-plane Admin MCP token (/mcp/admin), rejecting data-plane tokens and non-admins.
+export async function resolveAdminMcpTokenStatus(
+  key: string
+): Promise<TokenResolution<AdminMcpAccess>> {
+  const { valid, key: apiKey } = await auth.api.verifyApiKey({ body: { key } })
+  if (!valid || !apiKey) return { status: "invalid" }
+  const permissions = apiKey.permissions as Record<string, string[]> | null
+  const perm = parseAdminPermission(permissions)
+  if (!perm) return { status: "forbidden" }
+  const [owner] = await db
+    .select({ role: user.role, banned: user.banned, email: user.email })
+    .from(user)
+    .where(eq(user.id, apiKey.referenceId))
+  if (!owner || owner.banned || owner.role !== "admin")
+    return { status: "forbidden" }
+  let target: AdminMcpTarget | undefined
+  if (perm.kind === "org") {
+    const [org] = await db
+      .select()
+      .from(organization)
+      .where(eq(organization.id, perm.id))
+    if (org) target = { kind: "org", org }
+  } else {
+    const [p] = await db.select().from(project).where(eq(project.id, perm.id))
+    if (p) target = { kind: "project", project: p }
+  }
+  if (!target) return { status: "invalid" }
+  return {
+    status: "ok",
+    access: {
+      target,
+      policy: adminPolicyOf(apiKey.metadata) ?? "provisioner",
+      token: {
+        id: apiKey.id,
+        name: apiKey.name ?? apiKey.id,
+        userId: apiKey.referenceId,
+        email: owner.email,
+        rateLimitPerMin: tokenRateLimit(apiKey.metadata),
+      },
     },
   }
 }
