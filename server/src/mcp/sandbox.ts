@@ -1,5 +1,5 @@
 import { readFile } from "node:fs/promises"
-import { createRequire } from "node:module"
+import { createRequire, stripTypeScriptTypes } from "node:module"
 import releaseSyncModule from "@jitl/quickjs-wasmfile-release-sync"
 import {
   newQuickJSWASMModuleFromVariant,
@@ -94,12 +94,22 @@ function wrap(code: string) {
   const body = /^\s*async\s*(\(|function\b)/.test(code)
     ? `return await (${code.trim().replace(/;\s*$/, "")})()`
     : code
-  return `(async () => {
+  const source = `(async () => {
   const __r = await (async () => {
 ${body}
   })()
   return __r === undefined ? "null" : JSON.stringify(__r)
 })()`
+  try {
+    return stripTypeScriptTypes(source, { mode: "strip" })
+  } catch (error) {
+    // Keep QuickJS as the parser for JavaScript syntax Node's type stripper rejects.
+    if (
+      (error as NodeJS.ErrnoException).code === "ERR_INVALID_TYPESCRIPT_SYNTAX"
+    )
+      return source
+    throw error
+  }
 }
 
 export async function runCode(
