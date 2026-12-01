@@ -9,10 +9,15 @@ const allowLocal = process.env.KEYHALL_ALLOW_LOCAL_HTTP === "true"
 const address = (hostname: string) => hostname.replace(/^\[|\]$/g, "")
 const publicV6 = ipaddr.IPv6.parse("2000::")
 function isPublic(ip: string) {
-  const parsed = ipaddr.parse(ip)
-  if (parsed instanceof ipaddr.IPv6)
-    return parsed.range() === "unicast" && parsed.match(publicV6, 3)
-  return parsed.range() === "unicast"
+  if (ip.includes("%")) return false
+  try {
+    const parsed = ipaddr.parse(ip)
+    if (parsed instanceof ipaddr.IPv6)
+      return parsed.range() === "unicast" && parsed.match(publicV6, 3)
+    return parsed.range() === "unicast"
+  } catch {
+    return false
+  }
 }
 
 // Validate the OS resolver's addresses inside the socket lookup. The socket receives only
@@ -85,7 +90,8 @@ export function scriptHttp(
           if (secret) sensitive.add(secret)
           return secret
         })
-        if (resolved) sensitive.add(resolved)
+        // Short literals commonly occur inside unrelated response text.
+        if (resolved.length >= 4) sensitive.add(resolved)
         return encode(resolved)
       })
     function check(url: URL) {

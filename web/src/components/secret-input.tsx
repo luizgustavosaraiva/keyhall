@@ -28,6 +28,7 @@ export function SecretInput({
   name,
   defaultValue = "",
   placeholder,
+  label,
   required,
   projectId,
   projects,
@@ -37,6 +38,7 @@ export function SecretInput({
   name: string
   defaultValue?: string
   placeholder?: string
+  label?: string
   required?: boolean
   // The connection's project: its secrets need no prefix.
   projectId: string
@@ -55,6 +57,7 @@ export function SecretInput({
       <Input
         id={id}
         name={name}
+        aria-label={label}
         type={ref ? "text" : "password"}
         autoComplete="off"
         value={value}

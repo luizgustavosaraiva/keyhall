@@ -47,7 +47,12 @@ const upstream = createServer((req, res) => {
   res.setHeader("content-type", "application/json")
   if (req.url.startsWith("/script-fixture"))
     return res.end(
-      JSON.stringify({ token: req.headers.authorization, path: req.url })
+      JSON.stringify({
+        token: req.headers.authorization,
+        path: req.url,
+        status: "ok",
+        revision: req.headers["x-revision"],
+      })
     )
   res.end(JSON.stringify({ ok: true, path: req.url }))
 })
@@ -853,7 +858,7 @@ describe("keyhall", () => {
         description: "HTTP result",
         inputSchema: { type: "object" },
         code: `return { result: await http("${origin}/script-fixture?token={{secret:SCRIPT_KEY}}", {
-          headers: { Authorization: "Bearer {{env:API_KEY}}" }
+          headers: { Authorization: "Bearer {{env:API_KEY}}", "X-Revision": "{{env:REVISION}}" }
         }), call: typeof call, env: typeof env, fetch: typeof fetch }`,
       },
       {
@@ -878,7 +883,11 @@ describe("keyhall", () => {
     const config = {
       tools,
       allowedHosts: ["127.0.0.1"],
-      env: { API_KEY: "{{secret:SCRIPT_KEY}}", LITERAL: "private-fixture" },
+      env: {
+        API_KEY: "{{secret:SCRIPT_KEY}}",
+        LITERAL: "private-fixture",
+        REVISION: "us",
+      },
     }
     const created = await call("/api/admin/connections", {
       method: "POST",
@@ -923,6 +932,9 @@ describe("keyhall", () => {
       )
       const result = JSON.parse(http.content[0].text)
       assert.equal(result.result.status, 200)
+      const responseBody = JSON.parse(result.result.body)
+      assert.equal(responseBody.status, "ok")
+      assert.equal(responseBody.revision, "us")
       for (const name of ["env", "fetch", "call"])
         assert.equal(result[name], "undefined")
       assert.ok(!http.content[0].text.includes("script-fixture-token"))
@@ -993,6 +1005,21 @@ describe("keyhall", () => {
       assert.equal(rolledBack.json.activeScriptVersion, "1.0")
       assert.equal((await history()).json.config.env.LITERAL, "")
       assert.equal((await invoke("add", { a: 2 })).content[0].text, "3")
+      for (const version of ["1.4", "1.3"]) {
+        const manual = await call(path, {
+          method: "PATCH",
+          admin: true,
+          body: { ...config, version },
+        })
+        assert.equal(manual.status, 200, manual.text)
+      }
+      const automatic = await call(path, {
+        method: "PATCH",
+        admin: true,
+        body: config,
+      })
+      assert.equal(automatic.status, 200, automatic.text)
+      assert.equal(automatic.json.activeScriptVersion, "1.5")
     } finally {
       assert.equal(
         (await call(path, { method: "DELETE", admin: true })).status,

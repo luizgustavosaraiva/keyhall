@@ -1,4 +1,6 @@
 import assert from "node:assert/strict"
+import dns from "node:dns"
+import { syncBuiltinESMExports } from "node:module"
 import { test } from "node:test"
 
 process.env.DATABASE_PATH = ":memory:"
@@ -21,5 +23,25 @@ test("script HTTP blocks private addresses even when allowlisted", async () => {
       http(`http://${host}`, undefined, AbortSignal.timeout(100)),
       /Private HTTP address is blocked/
     )
+  }
+})
+
+test("script HTTP rejects malformed and scoped resolver addresses", async (t) => {
+  for (const address of ["invalid-ip", "fe80::1%eth0"]) {
+    const resolver = t.mock.method(dns, "lookup", (_host, _options, done) => {
+      queueMicrotask(() => done(null, [{ address, family: 6 }]))
+    })
+    syncBuiltinESMExports()
+    try {
+      const http = scriptHttp(["fixture.invalid"], "", {}, "unused")
+      await assert.rejects(
+        http("http://fixture.invalid", undefined, AbortSignal.timeout(1000)),
+        /Private HTTP address is blocked/
+      )
+      assert.equal(resolver.mock.callCount(), 1)
+    } finally {
+      resolver.mock.restore()
+      syncBuiltinESMExports()
+    }
   }
 })

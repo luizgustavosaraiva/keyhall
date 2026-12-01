@@ -2042,7 +2042,9 @@ export function Connections({
                     vault={vaultFor(targetProject)}
                   />
                 )}
-                {!entry && kind === "script" && <ScriptFields />}
+                {!entry && kind === "script" && (
+                  <ScriptFields vault={vaultFor(targetProject)} />
+                )}
                 {!entry && kind === "api" && (
                   <ApiFields vault={vaultFor(targetProject)} />
                 )}
@@ -2163,6 +2165,7 @@ export function Connections({
                     <>
                       <ScriptFields
                         config={script.config}
+                        vault={vaultFor(editing.projectId)}
                         key={script.activeVersion}
                       />
                       <section className="space-y-2 border-t pt-4">

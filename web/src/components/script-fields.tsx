@@ -1,10 +1,11 @@
 import { PlusIcon, Trash2Icon } from "lucide-react"
 import { useId, useRef, useState } from "react"
+import { SecretInput } from "@/components/secret-input"
 import { Button } from "@/components/ui/button"
 import { Field, FieldDescription, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { Textarea } from "@/components/ui/textarea"
-import type { ScriptConfig } from "@/lib/api"
+import type { Project, ScriptConfig, Secret } from "@/lib/api"
 import { useI18n } from "@/lib/i18n"
 
 const emptyTool = {
@@ -41,7 +42,13 @@ export function scriptBody(form: FormData) {
   }
 }
 
-export function ScriptFields({ config }: { config?: ScriptConfig }) {
+export function ScriptFields({
+  config,
+  vault,
+}: {
+  config?: ScriptConfig
+  vault: { projectId: string; projects: Project[]; secrets: Secret[] }
+}) {
   const { t } = useI18n()
   const id = useId()
   const sequence = useRef(0)
@@ -189,11 +196,11 @@ export function ScriptFields({ config }: { config?: ScriptConfig }) {
               pattern="[A-Za-z_][A-Za-z0-9_]*"
               required
             />
-            <Input
-              aria-label={t("script.envValue")}
+            <SecretInput
+              {...vault}
+              id={`${id}-value-${key}`}
+              label={t("script.envValue")}
               name={`script-value-${key}`}
-              type={value.startsWith("{{secret:") ? "text" : "password"}
-              autoComplete="off"
               defaultValue={value}
               placeholder="{{secret:API_KEY}}"
             />

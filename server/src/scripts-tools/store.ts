@@ -62,10 +62,15 @@ export function publishScript(
   version?: string
 ) {
   return db.transaction(() => {
-    const latest = scriptVersions(conn.id)[0]
+    const history = scriptVersions(conn.id)
+    const latest = history[0]
     const seq = (latest?.seq ?? 0) + 1
-    const [major, minor] = (latest?.version ?? "1.-1").split(".").map(Number)
-    const nextVersion = version ?? `${major}.${minor + 1}`
+    const major = (latest?.version ?? "1.0").split(".")[0]
+    const highestMinor = history.reduce((highest, row) => {
+      const [rowMajor, minor] = row.version.split(".")
+      return rowMajor === major ? Math.max(highest, Number(minor)) : highest
+    }, -1)
+    const nextVersion = version ?? `${major}.${highestMinor + 1}`
     if (scriptAt(conn.id, nextVersion)) return undefined
     db.insert(scriptVersion)
       .values({
