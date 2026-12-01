@@ -324,6 +324,7 @@ export type Reach = {
 // A call waiting for (or decided by) an admin.
 export type Approval = {
   id: string
+  kind?: "tool" | "admin_action"
   tool: string
   exposedName: string
   args: unknown
@@ -334,7 +335,7 @@ export type Approval = {
   decidedAt: string | null
   expiresAt: string
   createdAt: string
-  connection: { id: string; name: string }
+  connection: { id: string; name: string } | null
   project: { id: string; orgId: string; name: string }
 }
 

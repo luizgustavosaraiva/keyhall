@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto"
-import { and, eq, inArray, isNull, ne, sql } from "drizzle-orm"
+import { and, eq, isNull, ne, sql } from "drizzle-orm"
 import { Hono } from "hono"
 import * as z from "zod"
 import {
@@ -26,7 +26,7 @@ import {
   skill,
 } from "../db/schema.js"
 import type { StoredClientInfo } from "../mcp/oauth-provider.js"
-import { stdioAllowed, stopStdio } from "../mcp/stdio.js"
+import { stdioAllowed } from "../mcp/stdio.js"
 import { plugins } from "../native/index.js"
 import { nativeFeatures } from "../native/oauth2.js"
 import { refsIn } from "../secrets/store.js"
@@ -37,6 +37,7 @@ import {
   connectConnection,
   connectionInput,
   createConnection,
+  deleteConnection,
   getConnection,
   httpUrl,
   knownFeatures,
@@ -53,6 +54,12 @@ import {
   storedRefs,
   uploadedSpec,
 } from "../services/connections.js"
+import {
+  outOfReach,
+  secretsOutOfReach,
+  skillsOutOfReach,
+  updateScopeConnections,
+} from "../services/scopes.js"
 import { type AdminEnv, requireAdmin } from "./middleware.js"
 
 export { slug }
@@ -93,84 +100,6 @@ const nameSlug = z.object({ name: z.string().min(1), slug })
 
 // Renaming changes only the display name; the slug stays, since tool names use it.
 const rename = z.object({ name: z.string().trim().min(1) })
-
-// Connections a scope may include: its project's, or any project's in the organization.
-async function outOfReach(
-  orgId: string,
-  projectId: string | null,
-  connectionIds: string[]
-) {
-  if (!connectionIds.length) return []
-  const rows = await db
-    .select({
-      id: connection.id,
-      projectId: connection.projectId,
-      orgId: project.orgId,
-    })
-    .from(connection)
-    .innerJoin(project, eq(connection.projectId, project.id))
-    .where(inArray(connection.id, connectionIds))
-  const ok = new Set(
-    rows
-      .filter(
-        (r) => r.orgId === orgId && (!projectId || r.projectId === projectId)
-      )
-      .map((r) => r.id)
-  )
-  return connectionIds.filter((id) => !ok.has(id))
-}
-
-// Secrets a scope may include: its project's, or any project's in the organization.
-async function secretsOutOfReach(
-  orgId: string,
-  projectId: string | null,
-  secretIds: string[]
-) {
-  if (!secretIds.length) return []
-  const rows = await db
-    .select({
-      id: secret.id,
-      projectId: secret.projectId,
-      orgId: project.orgId,
-    })
-    .from(secret)
-    .innerJoin(project, eq(secret.projectId, project.id))
-    .where(inArray(secret.id, secretIds))
-  const ok = new Set(
-    rows
-      .filter(
-        (r) => r.orgId === orgId && (!projectId || r.projectId === projectId)
-      )
-      .map((r) => r.id)
-  )
-  return secretIds.filter((id) => !ok.has(id))
-}
-
-// Skills a scope may include: its project's, or any project's in the organization.
-async function skillsOutOfReach(
-  orgId: string,
-  projectId: string | null,
-  skillIds: string[]
-) {
-  if (!skillIds.length) return []
-  const rows = await db
-    .select({
-      id: skill.id,
-      projectId: skill.projectId,
-      orgId: project.orgId,
-    })
-    .from(skill)
-    .innerJoin(project, eq(skill.projectId, project.id))
-    .where(inArray(skill.id, skillIds))
-  const ok = new Set(
-    rows
-      .filter(
-        (r) => r.orgId === orgId && (!projectId || r.projectId === projectId)
-      )
-      .map((r) => r.id)
-  )
-  return skillIds.filter((id) => !ok.has(id))
-}
 
 // Connections using a secret (by reference), for the panel and to block deletion.
 export async function connectionsUsing(s: typeof secret.$inferSelect) {
@@ -620,8 +549,7 @@ export const admin = new Hono<AdminEnv>()
     return c.json(await listConnectionTools(conn))
   })
   .delete("/connections/:id", async (c) => {
-    stopStdio(c.req.param("id"))
-    await db.delete(connection).where(eq(connection.id, c.req.param("id")))
+    await deleteConnection(c.req.param("id"))
     return c.body(null, 204)
   })
 
@@ -705,52 +633,14 @@ export const admin = new Hono<AdminEnv>()
       .safeParse(await c.req.json())
     if (!input.success)
       return c.json({ error: z.prettifyError(input.error) }, 400)
-    const scopeId = c.req.param("id")
-    const [s] = await db.select().from(scope).where(eq(scope.id, scopeId))
-    if (!s) return c.json({ error: "scope not found" }, 404)
-    const bad = await outOfReach(
-      s.orgId ?? "",
-      s.projectId,
-      input.data.connectionIds
-    )
-    if (bad.length)
-      return c.json({ error: "connections outside the scope's project" }, 400)
-    const badSecrets = await secretsOutOfReach(
-      s.orgId ?? "",
-      s.projectId,
-      input.data.secretIds
-    )
-    if (badSecrets.length)
-      return c.json({ error: "secrets outside the scope's project" }, 400)
-    const badSkills = await skillsOutOfReach(
-      s.orgId ?? "",
-      s.projectId,
-      input.data.skillIds
-    )
-    if (badSkills.length)
-      return c.json({ error: "skills outside the scope's project" }, 400)
-    db.transaction((tx) => {
-      tx.delete(scopeConnection)
-        .where(eq(scopeConnection.scopeId, scopeId))
-        .run()
-      tx.delete(scopeSecret).where(eq(scopeSecret.scopeId, scopeId)).run()
-      tx.delete(scopeSkill).where(eq(scopeSkill.scopeId, scopeId)).run()
-      for (const secretId of input.data.secretIds)
-        tx.insert(scopeSecret).values({ scopeId, secretId }).run()
-      for (const skillId of input.data.skillIds)
-        tx.insert(scopeSkill).values({ scopeId, skillId }).run()
-      const { connectionIds, allowedTools } = input.data
-      for (const connectionId of connectionIds) {
-        tx.insert(scopeConnection)
-          .values({
-            scopeId,
-            connectionId,
-            allowedTools: allowedTools[connectionId] ?? null,
-          })
-          .run()
-      }
-    })
-    return c.body(null, 204)
+    try {
+      await updateScopeConnections(c.req.param("id"), input.data)
+      return c.body(null, 204)
+    } catch (err) {
+      if (err instanceof ServiceError)
+        return c.json({ error: err.message }, err.status)
+      throw err
+    }
   })
   .patch("/scopes/:id", async (c) => {
     const body = await c.req.json()
