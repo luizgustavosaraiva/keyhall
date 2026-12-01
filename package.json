@@ -18,6 +18,7 @@
     "build": "pnpm --filter web build && pnpm --filter server build",
     "start": "pnpm --filter server start",
     "keyhall": "node server/dist/cli.js",
+    "pack:npm": "pnpm build && node scripts/pack-npm.mjs",
     "test": "pnpm --filter server test",
     "typecheck": "pnpm -r typecheck",
     "check": "biome check",

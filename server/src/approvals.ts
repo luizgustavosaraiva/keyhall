@@ -68,9 +68,16 @@ export async function requestApproval(
   tool: string,
   exposedName: string,
   args: unknown,
-  deadline: number
+  deadline: number,
+  task?: {
+    id: string
+    signal: AbortSignal
+    pending: (approvalId: string) => void
+  }
 ): Promise<Outcome> {
-  const callKey = callKeyOf(access.token.id, link.conn.id, tool, args)
+  const baseKey = callKeyOf(access.token.id, link.conn.id, tool, args)
+  // An approval for a task belongs to that execution only, including retries of tools/call.
+  const callKey = task ? `${baseKey}:${task.id}` : baseKey
   const timing = approvalTiming()
   const now = new Date()
   const open = db
@@ -101,7 +108,12 @@ export async function requestApproval(
         tokenId: access.token.id,
         tokenName: access.token.name,
         requestedBy: access.token.email,
-        expiresAt: new Date(now.getTime() + timing.validMinutes * 60_000),
+        expiresAt: new Date(
+          Math.min(
+            now.getTime() + timing.validMinutes * 60_000,
+            task ? deadline : Infinity
+          )
+        ),
       })
       .returning()
       .get()
@@ -117,20 +129,25 @@ export async function requestApproval(
     })
   }
   const id = pending.id
-  const remaining = deadline - Date.now()
-  if (remaining <= 0) return { status: "pending", id }
+  task?.pending(id)
+  const remaining = Math.min(deadline, pending.expiresAt.getTime()) - Date.now()
+  if (remaining <= 0 || task?.signal.aborted) return { status: "pending", id }
   const decision = await new Promise<"approved" | "denied" | "timeout">(
     (resolve) => {
       const done = (d: "approved" | "denied" | "timeout") => {
         clearTimeout(timer)
         decided.off(id, done)
+        task?.signal.removeEventListener("abort", abort)
         resolve(d)
       }
-      const timer = setTimeout(() => done("timeout"), remaining)
+      const abort = () => done("timeout")
+      const timer = setTimeout(abort, remaining)
       decided.on(id, done)
+      task?.signal.addEventListener("abort", abort, { once: true })
     }
   )
-  if (decision === "timeout") return { status: "pending", id }
+  if (decision === "timeout" || task?.signal.aborted)
+    return { status: "pending", id }
   if (decision === "denied") {
     const [row] = await db
       .select({ by: toolApproval.decidedBy })

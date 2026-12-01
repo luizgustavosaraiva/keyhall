@@ -15,7 +15,7 @@ import {
   type Tool,
 } from "@modelcontextprotocol/sdk/types.js"
 import * as z from "zod"
-import type { Access, Link } from "../access.js"
+import { type Access, type Link, refreshTaskLinks } from "../access.js"
 import { callOperation, operations } from "../api/openapi.js"
 import { needsApproval, rulesFor } from "../approval-rules.js"
 import {
@@ -55,6 +55,7 @@ import {
   readFederatedDirectory,
   readFederatedResource,
 } from "./federation.js"
+import { beginTask, registerTaskHandlers, type TaskRun } from "./tasks.js"
 import { withUpstream } from "./upstream.js"
 
 // SEP-2640 (io.modelcontextprotocol/skills) extension request schemas.
@@ -477,6 +478,7 @@ type ToolCallOptions = {
   requestId: RequestId
   signal: AbortSignal
   nested?: boolean
+  task?: TaskRun
 }
 
 async function elicitApproval(
@@ -565,6 +567,7 @@ async function invokeTool(
     report("denied", "Tool not allowed")
     return denied(name)
   }
+  options.task?.signal.throwIfAborted()
   if (agentSecrets.length && (name === LIST_SECRETS || name === GET_SECRET))
     return callSecretTool(
       name,
@@ -584,27 +587,27 @@ async function invokeTool(
     )
   }
   if (!link) return deny()
-  let tool = name.slice(link.prefix.length)
-  if (`${link.prefix}${tool}`.length >= MAX_NAME) {
+  const { prefix } = link
+  let tool = name.slice(prefix.length)
+  if (name.length >= MAX_NAME) {
     // It may be a shortened name: find the original with the same rule.
     const match = (await upstreamTools(link)).find(
-      (t) => exposedName(link.prefix, t.name) === name
+      (t) => exposedName(prefix, t.name) === name
     )
     if (match) tool = match.name
   }
   if (!allowed(link.allowedTools, tool)) return deny()
   if (needsApproval(link.conn, tool, args)) {
-    const deadline = Date.now() + approvalTiming().waitSeconds * 1000
+    const task = options.task
+    const deadline =
+      task?.deadline ?? Date.now() + approvalTiming().waitSeconds * 1000
+    const elicited = task
+      ? undefined
+      : await elicitApproval(access, link, tool, name, args, options, deadline)
     const outcome =
-      (await elicitApproval(
-        access,
-        link,
-        tool,
-        name,
-        args,
-        options,
-        deadline
-      )) ?? (await requestApproval(access, link, tool, name, args, deadline))
+      elicited ??
+      (await requestApproval(access, link, tool, name, args, deadline, task))
+    task?.signal.throwIfAborted()
     if (outcome.status === "denied") {
       report("denied", "Admin denied the call")
       return {
@@ -623,7 +626,9 @@ async function invokeTool(
         content: [
           {
             type: "text",
-            text: `This call to ${name} is waiting for an admin's approval in the keyhall panel (request ${outcome.id}, valid 15 minutes). Tell the person, then repeat exactly the same call once it's approved.`,
+            text: task
+              ? `Admin approval expired for ${name}.`
+              : `This call to ${name} is waiting for an admin's approval in the keyhall panel (request ${outcome.id}, valid 15 minutes). Tell the person, then repeat exactly the same call once it's approved.`,
           },
         ],
         isError: true,
@@ -631,6 +636,18 @@ async function invokeTool(
     }
   }
 
+  if (options.task) {
+    const original = link
+    const current = (await refreshTaskLinks(access)).find(
+      (candidate) =>
+        candidate.conn.id === original.conn.id &&
+        candidate.prefix === original.prefix
+    )
+    options.task.signal.throwIfAborted()
+    if (!current || !allowed(current.allowedTools, tool)) return deny()
+    link = current
+    options.task.working()
+  }
   if (link.conn.kind === "api") {
     const op = operations(link.conn).find((o) => o.name === tool)
     if (!op) return deny()
@@ -825,6 +842,7 @@ function buildServer() {
       capabilities: {
         tools: {},
         resources: {},
+        tasks: { list: {}, cancel: {}, requests: { tools: { call: {} } } },
         extensions: {
           "io.modelcontextprotocol/skills": {
             directoryRead: true,
@@ -835,6 +853,7 @@ function buildServer() {
   )
 
   registerSkillHandlers(server)
+  registerTaskHandlers(server, () => currentRequest().access.token.id)
 
   function codeContext(
     { access, agentSecrets, skills }: RequestContext,
@@ -873,13 +892,21 @@ function buildServer() {
     (req, { requestId, signal }) => {
       const context = currentRequest()
       const { access, agentSecrets, skills } = context
-      const { name, arguments: args } = req.params
-      const options = { server, requestId, signal }
-      if (access.mode === "code")
-        return auditTool(access, { tool: name, mode: "code", args }, () =>
-          callCodeMode(codeContext(context, options), name, args)
-        )
-      return callTool(access, agentSecrets, skills, name, args, options)
+      const { name, arguments: args, task } = req.params
+      const run = (taskRun?: TaskRun) => {
+        const options = {
+          server,
+          requestId,
+          signal: taskRun?.signal ?? signal,
+          task: taskRun,
+        }
+        if (access.mode === "code")
+          return auditTool(access, { tool: name, mode: "code", args }, () =>
+            callCodeMode(codeContext(context, options), name, args)
+          )
+        return callTool(access, agentSecrets, skills, name, args, options)
+      }
+      return task ? beginTask(access, name, task.ttl, run) : run()
     }
   )
   return server

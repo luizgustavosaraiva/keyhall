@@ -908,6 +908,74 @@ describe("keyhall", () => {
     assert.equal((await echo("d")).result.content[0].text, "d")
   })
 
+  test("MCP tasks finish, wait for approval and isolate cancellation by token", async () => {
+    const echo = (text, ttl) =>
+      mcp(tokens.project, "tools/call", {
+        name: "echo__echo",
+        arguments: { text },
+        task: ttl ? { ttl } : {},
+      })
+    const inspect = (method, taskId, key = tokens.project) =>
+      mcp(key, `tasks/${method}`, { taskId })
+    const rules = (tools) =>
+      call(`/api/admin/approvals/rules/${ids.stdio}`, {
+        method: "PUT",
+        admin: true,
+        body: { tools },
+      })
+    const approvalId = async (text) => {
+      const history = await call("/api/admin/approvals", { admin: true })
+      return history.json.find((a) => a.args?.text === text).id
+    }
+    const approve = (id) =>
+      call(`/api/admin/approvals/${id}/approve`, {
+        method: "POST",
+        admin: true,
+      })
+    const ready = (await echo("task immediate")).result.task
+    assert.equal(ready.status, "working")
+    const payload = (await inspect("result", ready.taskId)).result
+    assert.deepEqual(payload.content, [
+      { type: "text", text: "task immediate" },
+    ])
+    assert.equal(
+      (await inspect("get", ready.taskId)).result.status,
+      "completed"
+    )
+    assert.equal((await rules(["echo"])).status, 204)
+    try {
+      const approval = (await echo("task approve")).result.task
+      assert.equal(approval.status, "input_required")
+      assert.equal(
+        (await approve(await approvalId("task approve"))).status,
+        204
+      )
+      assert.equal(
+        (await inspect("result", approval.taskId)).result.content[0].text,
+        "task approve"
+      )
+      const cancel = (await echo("task cancel")).result.task
+      const listed = (await mcp(tokens.project, "tasks/list")).result.tasks
+      assert.ok(listed.some((t) => t.taskId === cancel.taskId))
+      assert.deepEqual((await mcp(tokens.scope, "tasks/list")).result.tasks, [])
+      for (const method of ["get", "result", "cancel"])
+        assert.equal(
+          (await inspect(method, cancel.taskId, tokens.scope)).error.code,
+          -32602
+        )
+      assert.equal(
+        (await inspect("cancel", cancel.taskId)).result.status,
+        "cancelled"
+      )
+      assert.equal((await approve(await approvalId("task cancel"))).status, 409)
+      const expires = (await echo("task expires", 150)).result.task
+      await new Promise((resolve) => setTimeout(resolve, 200))
+      assert.equal((await inspect("get", expires.taskId)).error.code, -32602)
+    } finally {
+      assert.equal((await rules([])).status, 204)
+    }
+  })
+
   test("approval rules match typed arguments and combine conditions", async () => {
     const setRules = (rules) =>
       call(`/api/admin/approvals/rules/${ids.stdio}`, {

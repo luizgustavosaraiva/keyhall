@@ -12,6 +12,7 @@ import { assertEncryptionKey } from "./crypto.js"
 import { runMigrations } from "./db/migrate.js"
 import { startAuditMaintenance } from "./mcp/audit.js"
 import { handleMcp } from "./mcp/gateway.js"
+import { startTaskMaintenance } from "./mcp/tasks.js"
 import { notifications, notificationWebhooks } from "./notifications.js"
 import { admin } from "./routes/admin.js"
 import { adminAudit } from "./routes/admin-audit.js"
@@ -32,6 +33,7 @@ import { version } from "./version.js"
 assertEncryptionKey()
 runMigrations()
 startAuditMaintenance()
+startTaskMaintenance()
 await announceSetup()
 
 const app = new Hono()
