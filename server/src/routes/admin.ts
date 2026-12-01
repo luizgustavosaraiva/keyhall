@@ -34,9 +34,11 @@ import {
   apiFields,
   badRefs,
   commandLine,
+  completeConnectionCredentials,
   connectConnection,
   connectionInput,
   createConnection,
+  credentialsHandoffInput,
   deleteConnection,
   getConnection,
   httpUrl,
@@ -542,6 +544,23 @@ export const admin = new Hono<AdminEnv>()
     const conn = await getConnection(c.req.param("id"))
     if (!conn) return c.json({ error: "connection not found" }, 404)
     return c.json(await connectConnection(conn, { restartStdio: true }))
+  })
+  .post("/connections/:id/credentials", async (c) => {
+    const input = credentialsHandoffInput.safeParse(await c.req.json())
+    if (!input.success)
+      return c.json({ error: z.prettifyError(input.error) }, 400)
+    try {
+      const result = await completeConnectionCredentials(
+        c.req.param("id"),
+        input.data,
+        c.get("session").user.email
+      )
+      return c.json(result)
+    } catch (err) {
+      if (err instanceof ServiceError)
+        return c.json({ error: err.message }, err.status)
+      throw err
+    }
   })
   .get("/connections/:id/tools", async (c) => {
     const conn = await getConnection(c.req.param("id"))

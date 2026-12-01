@@ -547,6 +547,18 @@ export const pt: Record<keyof typeof en, string> = {
   "vault.viaPanel": "Painel",
   "connections.connecting": "Conectando {name}…",
   "connections.connectingShort": "Conectando…",
+  "connections.credentialsApiKey": "Chave de API / segredo",
+  "connections.credentialsDescription":
+    "Preencha as credenciais com segurança no painel. Os valores são cifrados no cofre do projeto e referenciados via {{secret:...}} — agentes nunca veem chaves em texto plano.",
+  "connections.credentialsEnvKey": "Nome da variável de ambiente",
+  "connections.credentialsGetKey": "Obter credenciais no provedor",
+  "connections.credentialsHeader": "Nome do header",
+  "connections.credentialsPrefix": "Prefixo",
+  "connections.credentialsSaveConnect": "Salvar no cofre e conectar",
+  "connections.credentialsSaved": "{name} conectado",
+  "connections.credentialsTitle": "Completar credenciais de {name}",
+  "connections.credentialsVaultHint":
+    "Guardado cifrado no cofre do projeto e referenciado automaticamente por esta conexão.",
   "connections.redirecting": "Abrindo a página de autorização de {name}…",
   "connections.restarting": "Reiniciando {name}…",
   "connections.restartingShort": "Reiniciando…",

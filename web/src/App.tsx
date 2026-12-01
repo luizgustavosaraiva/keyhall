@@ -4,6 +4,7 @@ import { redeemDeviceLink } from "@/components/devices"
 import { Toaster } from "@/components/ui/sonner"
 import { authClient } from "@/lib/auth-client"
 import { useI18n } from "@/lib/i18n"
+import { safeNextPath } from "@/lib/safe-next"
 import { Authorize } from "@/pages/authorize"
 import { Dashboard } from "@/pages/dashboard"
 import { Invite, pendingInvite } from "@/pages/invite"
@@ -44,6 +45,18 @@ export function App() {
       })
       .catch(() => setSetupNeeded(false))
   }, [isPending, session, linking])
+
+  useEffect(() => {
+    if (isPending || !session || window.location.pathname !== "/login") return
+    const next = safeNextPath(
+      new URLSearchParams(window.location.search).get("next")
+    )
+    if (next && session.user.role === "admin") {
+      window.location.replace(next)
+      return
+    }
+    window.history.replaceState(null, "", `/${window.location.hash}`)
+  }, [isPending, session])
 
   return (
     <>

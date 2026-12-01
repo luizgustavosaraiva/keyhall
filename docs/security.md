@@ -85,6 +85,35 @@ So treat adding a local connection like installing software on the server: use o
 you trust, from their official source. If you don't need local connections, disable them with
 `KEYHALL_ALLOW_STDIO=false`.
 
+## Admin MCP (`/mcp/admin`) guardrails
+
+Control-plane tokens have dedicated security boundaries:
+
+- **Control/data plane separation**: Admin MCP tokens require `permissions.admin` (`org:<id>` or
+  `project:<id>`), and the owning account is checked on every request (`role === "admin"` and not
+  banned). Data tokens cannot reach `/mcp/admin` (`403`), and Admin MCP tokens cannot reach `/mcp`,
+  `/api/proxy/*`, or `/api/secrets/*` (`403`). The scope slug `admin` is reserved.
+- **No plaintext credentials**: `/mcp/admin` rejects plaintext API keys, headers, and sensitive
+  `stdio` env variables; only vault references (`{{secret:NAME}}`) or out-of-band handoff
+  (`credentialsPending: true` → `/#connections?setup=<id>`) are accepted.
+- **Anti-SSRF protection**: every custom URL (`mcp` or `api` endpoint and OpenAPI `specUrl`) is
+  validated before creating, opening approvals, or connecting:
+  - requires `https:` (allow `http:` only with `KEYHALL_ALLOW_INSECURE_CUSTOM_URLS=true`);
+  - resolves DNS (`dns.lookup(..., { all: true })`) and blocks loopback (`127.0.0.0/8`, `::1`),
+    RFC 1918 (`10/8`, `172.16/12`, `192.168/16`), link-local/cloud metadata (`169.254/16`,
+    `fe80::/10`), ULA (`fc00::/7`), CGNAT/Tailscale (`100.64/10`), and IPv4-mapped IPv6 addresses
+    unless explicitly allowlisted in `KEYHALL_SSRF_ALLOW_HOSTS` (comma-separated hostnames).
+- **Human approvals & auditability**: `stdio` connections always require human approval (and fail
+  immediately when `KEYHALL_ALLOW_STDIO=false` without opening an approval). Under the
+  `provisioner` policy, custom URLs, scope changes, and connection deletions also require single-use
+  human approval bound to the canonical call arguments (`callKey`). Every request, decision,
+  execution, and credential handoff is recorded in the Audit Log.
+- **Safe OAuth callback & login redirects**: `/api/oauth/callback` still requires an authenticated
+  admin session plus matching `oauthState` to exchange tokens (members always get `403`). When
+  opened without a session, a valid `state` redirects to `/login?next=/api/oauth/callback?...`; the
+  login page accepts only internal relative paths starting with `/` (never `//`, schemes, or
+  external hosts) to prevent open redirects.
+
 ## Exposure
 
 keyhall is designed to be safe on the internet (closed sign-up, setup code, hashed tokens, rate

@@ -13,13 +13,16 @@ import { type AdminAction, requestAdminApproval } from "../approvals.js"
 import { catalogEntry, publicCatalog } from "../catalog.js"
 import { db } from "../db/index.js"
 import { project, scope, scopeConnection } from "../db/schema.js"
+import { notifyCredentialsNeeded } from "../notifications.js"
 import {
   asRef,
   asSchemeRef,
   badRefs,
   connectConnection,
+  connectionNeedsCredentials,
   connectionSlug,
   createConnection,
+  createPendingConnection,
   deleteConnection,
   getConnection,
   httpUrl,
@@ -166,6 +169,16 @@ const ADMIN_TOOLS: Tool[] = [
           description:
             "Environment variables for kind: 'stdio'; sensitive values must use {{secret:NAME}}",
         },
+        credentialsPending: {
+          type: "boolean",
+          description:
+            "When true, creates the connection in pending status without credentials and returns setupUrl for out-of-band admin entry in the panel.",
+        },
+        notify: {
+          type: "boolean",
+          description:
+            "When credentialsPending is true, sends a connection.credentials_needed notification to enabled channels (default: true for provisioner, false for direct).",
+        },
       },
       required: ["projectId", "slug", "name"],
     },
@@ -173,7 +186,7 @@ const ADMIN_TOOLS: Tool[] = [
   {
     name: "admin__validate_connection",
     description:
-      "Validate and connect a connection. Returns connected (with toolsCount), authorize (with authorizationUrl), or error.",
+      "Validate and connect a connection. Returns connected (with toolsCount), authorize (with authorizationUrl), awaiting_credentials (with setupUrl), or error.",
     inputSchema: {
       type: "object",
       properties: {
@@ -266,6 +279,8 @@ const createArgsSchema = z.object({
   command: z.string().trim().min(1).optional(),
   args: z.array(z.string()).optional(),
   env: z.record(envName, z.string()).optional(),
+  credentialsPending: z.boolean().default(false),
+  notify: z.boolean().optional(),
   // Explicitly reject plaintext secret or approvalTools fields if passed.
   secret: z.unknown().optional(),
   approvalTools: z.unknown().optional(),
@@ -298,6 +313,12 @@ function findPlaintextEnvKeys(env: Record<string, string>): string[] {
   }
   return bad
 }
+
+const panelUrl = () =>
+  (process.env.BETTER_AUTH_URL ?? "http://localhost:8787").replace(/\/+$/, "")
+
+const setupUrlFor = (connectionId: string) =>
+  `${panelUrl()}/#connections?setup=${connectionId}`
 
 function isTrustedCatalogMcpUrl(
   plugin: string | null | undefined,
@@ -573,17 +594,77 @@ async function handleAdminTool(
                   ? "mcp"
                   : undefined)
 
-          if (
-            requestedKind !== "mcp" &&
-            requestedKind !== "api" &&
-            requestedKind !== "stdio"
-          ) {
+          const allowedKinds = input.credentialsPending
+            ? ["mcp", "api", "stdio", "native"]
+            : ["mcp", "api", "stdio"]
+
+          if (!requestedKind || !allowedKinds.includes(requestedKind)) {
             return fail(
-              `Connection kind '${requestedKind ?? "unknown"}' is not allowed via /mcp/admin (allowed: 'mcp', 'api', 'stdio')`
+              `Connection kind '${requestedKind ?? "unknown"}' is not allowed via /mcp/admin (allowed: ${allowedKinds.map((k) => `'${k}'`).join(", ")})`
             )
           }
 
+          const shouldNotify = input.notify ?? access.policy === "provisioner"
+
+          const returnPending = (created: {
+            connection: ReturnType<
+              typeof createPendingConnection
+            > extends Promise<infer R>
+              ? R extends { connection: infer C }
+                ? C
+                : never
+              : never
+            row: {
+              id: string
+              slug: string
+              name: string
+              kind: string
+              plugin: string | null
+            }
+          }) => {
+            setTarget({
+              connectionId: created.row.id,
+              connectionSlug: created.row.slug,
+            })
+            const setupUrl = setupUrlFor(created.row.id)
+            if (shouldNotify) {
+              notifyCredentialsNeeded({
+                connectionId: created.row.id,
+                connectionName: created.row.name,
+                connectionSlug: created.row.slug,
+                projectName: proj.name,
+                kind: created.row.kind,
+                plugin: created.row.plugin,
+                setupUrl,
+                tokenName: access.token.name,
+                requestedBy: access.token.email,
+              })
+            }
+            return jsonResult({
+              connection: created.connection,
+              status: "awaiting_credentials",
+              setupUrl,
+            })
+          }
+
           try {
+            if (requestedKind === "native") {
+              if (catalogMatch?.connect.kind !== "native")
+                return fail(
+                  "kind: 'native' requires a catalog native entry with credentialsPending: true"
+                )
+              const created = await createPendingConnection({
+                kind: "native",
+                projectId: proj.id,
+                slug: input.slug,
+                name: input.name,
+                native: catalogMatch.connect.plugin,
+                features: catalogMatch.connect.features,
+                plugin: catalogMatch.slug,
+              })
+              return returnPending(created)
+            }
+
             if (requestedKind === "stdio") {
               // Check KEYHALL_ALLOW_STDIO before opening any approval.
               if (!stdioAllowed)
@@ -629,9 +710,26 @@ async function handleAdminTool(
                   args: cmdArgs,
                   env,
                   ...(catalogMatch ? { fromCatalog: catalogMatch.slug } : {}),
+                  ...(input.credentialsPending
+                    ? { credentialsPending: true }
+                    : {}),
                 },
               })
               if (blocked) return blocked
+
+              if (input.credentialsPending) {
+                const created = await createPendingConnection({
+                  kind: "stdio",
+                  projectId: proj.id,
+                  slug: input.slug,
+                  name: input.name,
+                  command,
+                  args: cmdArgs,
+                  env,
+                  plugin: catalogMatch?.slug,
+                })
+                return returnPending(created)
+              }
 
               const created = await createConnection({
                 kind: "stdio",
@@ -658,16 +756,26 @@ async function handleAdminTool(
             if (requestedKind === "api") {
               if (input.fromCatalog)
                 return fail(
-                  "fromCatalog is only supported for 'mcp' or 'stdio'"
+                  "fromCatalog is only supported for 'mcp', 'stdio', or 'native'"
                 )
               if (!input.url) return fail("url is required for kind: 'api'")
-              const secretRef = asRef(input.secretRef)
-              if (!secretRef)
-                return fail(
-                  "secretRef must be a vault reference in the form {{secret:NAME}}"
-                )
-              const missing = badRefs([secretRef], proj.id)
-              if (missing.length) return fail(refError(missing))
+
+              let secretRef: string | null = null
+              if (!input.credentialsPending) {
+                secretRef = asRef(input.secretRef)
+                if (!secretRef)
+                  return fail(
+                    "secretRef must be a vault reference in the form {{secret:NAME}}"
+                  )
+                const missing = badRefs([secretRef], proj.id)
+                if (missing.length) return fail(refError(missing))
+              } else if (input.secretRef) {
+                secretRef = asRef(input.secretRef)
+                if (!secretRef)
+                  return fail(
+                    "secretRef must be a vault reference in the form {{secret:NAME}}"
+                  )
+              }
 
               // SSRF protection runs before opening any approval or connecting.
               await assertSafeCustomUrl(input.url)
@@ -688,10 +796,27 @@ async function handleAdminTool(
                   ...(input.specUrl ? { specUrl: input.specUrl } : {}),
                   authHeader: input.authHeader ?? "Authorization",
                   authPrefix: input.authPrefix ?? "Bearer ",
-                  secretRef,
+                  ...(secretRef ? { secretRef } : {}),
+                  ...(input.credentialsPending
+                    ? { credentialsPending: true }
+                    : {}),
                 },
               })
               if (blocked) return blocked
+
+              if (input.credentialsPending) {
+                const created = await createPendingConnection({
+                  kind: "api",
+                  projectId: proj.id,
+                  slug: input.slug,
+                  name: input.name,
+                  url: input.url,
+                  specUrl: input.specUrl,
+                  authHeader: input.authHeader ?? "Authorization",
+                  authPrefix: input.authPrefix ?? "Bearer ",
+                })
+                return returnPending(created)
+              }
 
               const created = await createConnection({
                 kind: "api",
@@ -702,7 +827,7 @@ async function handleAdminTool(
                 specUrl: input.specUrl,
                 authHeader: input.authHeader ?? "Authorization",
                 authPrefix: input.authPrefix ?? "Bearer ",
-                secret: secretRef,
+                secret: secretRef ?? "",
               })
               setTarget({
                 connectionId: created.row.id,
@@ -761,9 +886,25 @@ async function handleAdminTool(
                     url: targetUrl,
                     fromCatalog: catalogMatch.slug,
                     headers,
+                    ...(input.credentialsPending
+                      ? { credentialsPending: true }
+                      : {}),
                   },
                 })
                 if (blocked) return blocked
+              }
+
+              if (input.credentialsPending) {
+                const created = await createPendingConnection({
+                  kind: "mcp",
+                  projectId: proj.id,
+                  slug: input.slug,
+                  name: input.name,
+                  plugin: isCustomOverride ? undefined : catalogMatch.slug,
+                  url: targetUrl,
+                  headers,
+                })
+                return returnPending(created)
               }
 
               const created = await createConnection({
@@ -805,9 +946,24 @@ async function handleAdminTool(
                 kind: "mcp",
                 url: input.url,
                 headers,
+                ...(input.credentialsPending
+                  ? { credentialsPending: true }
+                  : {}),
               },
             })
             if (blocked) return blocked
+
+            if (input.credentialsPending) {
+              const created = await createPendingConnection({
+                kind: "mcp",
+                projectId: proj.id,
+                slug: input.slug,
+                name: input.name,
+                url: input.url,
+                headers,
+              })
+              return returnPending(created)
+            }
 
             const created = await createConnection({
               kind: "mcp",
@@ -852,6 +1008,13 @@ async function handleAdminTool(
             connectionId: found.conn.id,
             connectionSlug: found.conn.slug,
           })
+          // If required credentials are still missing, return structured handoff status instead of generic error.
+          if (connectionNeedsCredentials(found.conn)) {
+            return jsonResult({
+              status: "awaiting_credentials",
+              setupUrl: setupUrlFor(found.conn.id),
+            })
+          }
           // Enforce anti-SSRF on custom URLs before connecting too.
           try {
             if (found.conn.kind === "api") {

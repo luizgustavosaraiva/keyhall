@@ -32,6 +32,7 @@ import { BrandIcon } from "@/components/brand-icon"
 import { Choice } from "@/components/choice"
 import { useConfirm } from "@/components/confirm"
 import { CopyButton } from "@/components/copy-button"
+import { CredentialsHandoffDialog } from "@/components/credentials-handoff-dialog"
 import { NameDialog, type NameRequest } from "@/components/name-dialog"
 import { EmptyState, PageHeader } from "@/components/page-header"
 import { SecretInput } from "@/components/secret-input"
@@ -91,6 +92,11 @@ import { slugify } from "@/lib/slug"
 import { cn } from "@/lib/utils"
 
 type Kind = Connection["kind"]
+
+function readSetupIdFromHash() {
+  const query = window.location.hash.split("?")[1]
+  return query ? new URLSearchParams(query).get("setup") : null
+}
 
 // What key fields need to offer vault secrets.
 type Vault = { projectId: string; projects: Project[]; secrets: Secret[] }
@@ -1349,6 +1355,23 @@ export function Connections({
     error?: string
   }>()
 
+  // Out-of-band credentials handoff: /#connections?setup=<connectionId>
+  const [setupId, setSetupId] = useState<string | null>(readSetupIdFromHash)
+  useEffect(() => {
+    const onHash = () => setSetupId(readSetupIdFromHash())
+    window.addEventListener("hashchange", onHash)
+    return () => window.removeEventListener("hashchange", onHash)
+  }, [])
+  const setupConnection = setupId
+    ? allConnections.find((c) => c.id === setupId)
+    : undefined
+  function closeSetup() {
+    setSetupId(null)
+    if (window.location.hash.includes("?setup=")) {
+      window.history.replaceState(null, "", "#connections")
+    }
+  }
+
   const vaultFor = (pid: string): Vault => ({
     projectId: pid,
     projects,
@@ -2154,6 +2177,12 @@ export function Connections({
         connection={ruling}
         onClose={() => setRuling(undefined)}
         onSaved={reload}
+      />
+      <CredentialsHandoffDialog
+        connection={setupConnection}
+        catalog={catalog}
+        onClose={closeSetup}
+        onCompleted={reload}
       />
       <NameDialog request={naming} onClose={() => setNaming(undefined)} />
     </>
