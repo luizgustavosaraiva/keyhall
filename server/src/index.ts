@@ -5,11 +5,17 @@ import { serve } from "@hono/node-server"
 import { serveStatic } from "@hono/node-server/serve-static"
 import { Hono } from "hono"
 import { createMiddleware } from "hono/factory"
-import { type Access, resolveToken } from "./access.js"
+import {
+  type Access,
+  type AdminMcpAccess,
+  resolveAdminMcpTokenStatus,
+  resolveTokenStatus,
+} from "./access.js"
 import { approvals } from "./approvals.js"
 import { auth } from "./auth.js"
 import { assertEncryptionKey } from "./crypto.js"
 import { runMigrations } from "./db/migrate.js"
+import { handleAdminMcp } from "./mcp/admin.js"
 import { startAuditMaintenance } from "./mcp/audit.js"
 import { handleMcp } from "./mcp/gateway.js"
 import { startTaskMaintenance } from "./mcp/tasks.js"
@@ -19,6 +25,7 @@ import { adminAudit } from "./routes/admin-audit.js"
 import { adminSecrets } from "./routes/admin-secrets.js"
 import { adminSkills } from "./routes/admin-skills.js"
 import {
+  adminResourceMetadataUrl,
   mcpOAuth,
   mcpOAuthConsent,
   resourceMetadataUrl,
@@ -58,7 +65,7 @@ app.route("/api/mcp-oauth", mcpOAuthConsent)
 app.route("/", mcpOAuth)
 
 // Consumers send the token as Authorization: Bearer kh_... The token decides the reach:
-// the organization, a project or a scope.
+// the organization, a project or a scope. Control-plane admin tokens are rejected with 403.
 const requireToken = createMiddleware<{ Variables: { access: Access } }>(
   async (c, next) => {
     // On /mcp, a 401 tells MCP clients where to get a token by OAuth (RFC 9728).
@@ -73,13 +80,16 @@ const requireToken = createMiddleware<{ Variables: { access: Access } }>(
       if (isMcp) challenge()
       return c.json({ error: "missing token" }, 401)
     }
-    const access = await resolveToken(key)
-    if (!access) {
+    const resolved = await resolveTokenStatus(key)
+    if (resolved.status === "forbidden")
+      return c.json({ error: "admin tokens cannot access the data plane" }, 403)
+    if (resolved.status === "invalid") {
       // A revoked or expired token on /mcp: 401 so the client signs in again.
       if (!isMcp) return c.json({ error: "invalid token" }, 403)
       challenge("invalid_token")
       return c.json({ error: "invalid token" }, 401)
     }
+    const access = resolved.access
     // Legacy /mcp/<scope> URL: the token's scope must be the one in the URL.
     const slug = c.req.param("scope")
     if (
@@ -90,6 +100,39 @@ const requireToken = createMiddleware<{ Variables: { access: Access } }>(
     c.set("access", access)
     await next()
   }
+)
+
+// Control-plane MCP endpoint (/mcp/admin): accepts only Admin MCP tokens owned by an active admin.
+const requireAdminMcpToken = createMiddleware<{
+  Variables: { adminAccess: AdminMcpAccess }
+}>(async (c, next) => {
+  const challenge = (error?: string) =>
+    c.header(
+      "WWW-Authenticate",
+      `Bearer resource_metadata="${adminResourceMetadataUrl(c)}"${error ? `, error="${error}"` : ""}`
+    )
+  const key = c.req.header("authorization")?.replace(/^Bearer\s+/i, "")
+  if (!key) {
+    challenge()
+    return c.json({ error: "missing token" }, 401)
+  }
+  const resolved = await resolveAdminMcpTokenStatus(key)
+  if (resolved.status === "forbidden")
+    return c.json(
+      { error: "admin MCP token owned by an active admin is required" },
+      403
+    )
+  if (resolved.status === "invalid") {
+    challenge("invalid_token")
+    return c.json({ error: "invalid token" }, 401)
+  }
+  c.set("adminAccess", resolved.access)
+  await next()
+})
+
+// Control-plane MCP must be registered before /mcp/:scope so "admin" never matches a scope.
+app.all("/mcp/admin", requireAdminMcpToken, (c) =>
+  handleAdminMcp(c.get("adminAccess"), c.req.raw)
 )
 
 // MCP endpoint. /mcp/<scope> keeps working for consumers configured that way.

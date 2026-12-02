@@ -4,12 +4,15 @@ import {
   randomBytes,
   timingSafeEqual,
 } from "node:crypto"
+import { eq } from "drizzle-orm"
 import type { Context } from "hono"
 import { Hono } from "hono"
 import { cors } from "hono/cors"
 import * as z from "zod"
-import { findTarget } from "../access.js"
+import { type AdminPolicy, findTarget } from "../access.js"
 import { auth } from "../auth.js"
+import { db } from "../db/index.js"
+import { user } from "../db/schema.js"
 import { type AdminEnv, requireUser } from "./middleware.js"
 
 // keyhall as the OAuth authorization server of its own MCP endpoint (MCP authorization spec):
@@ -44,6 +47,9 @@ export function requestOrigin(c: Context) {
 
 export const resourceMetadataUrl = (c: Context) =>
   `${requestOrigin(c)}/.well-known/oauth-protected-resource/mcp`
+
+export const adminResourceMetadataUrl = (c: Context) =>
+  `${requestOrigin(c)}/.well-known/oauth-protected-resource/mcp/admin`
 
 const b64url = (data: Buffer | string) =>
   Buffer.from(data).toString("base64url")
@@ -123,6 +129,7 @@ type PendingCode = {
   challenge: string
   target: Target
   mode: "tools" | "code"
+  adminPolicy?: AdminPolicy
   userId: string
   expires: number
 }
@@ -174,8 +181,33 @@ function redirectWith(
 }
 
 // The approver must still reach the target: admins anything, members only their grants.
-const canTarget = async (userId: string, { kind, id }: Target) =>
-  !!(await findTarget(userId, { [kind]: [id] }))
+const canTarget = async (
+  userId: string,
+  { kind, id }: Target,
+  isAdminControlPlane = false
+) => {
+  if (isAdminControlPlane) {
+    if (kind !== "org" && kind !== "project") return false
+    const [u] = await db
+      .select({ role: user.role, banned: user.banned })
+      .from(user)
+      .where(eq(user.id, userId))
+    if (!u || u.banned || u.role !== "admin") return false
+  }
+  return !!(await findTarget(userId, { [kind]: [id] }))
+}
+
+const isAdminOAuthRequest = (params: { resource?: string; scope?: string }) => {
+  if (params.resource) {
+    try {
+      const pathname = new URL(params.resource).pathname.replace(/\/+$/, "")
+      if (pathname === "/mcp/admin") return true
+    } catch {
+      // ignore invalid resource URL
+    }
+  }
+  return (params.scope ?? "").split(/\s+/).includes("mcp:admin")
+}
 
 const publicCors = cors({
   origin: "*",
@@ -189,6 +221,9 @@ export const mcpOAuth = new Hono()
   .use("/.well-known/oauth-*", publicCors)
   .use("/oauth/register", publicCors)
   .use("/oauth/token", publicCors)
+  .get("/.well-known/oauth-protected-resource/mcp/admin", (c) =>
+    adminResourceDoc(c)
+  )
   .get("/.well-known/oauth-protected-resource/*", (c) => resourceDoc(c))
   .get("/.well-known/oauth-protected-resource", (c) => resourceDoc(c))
   .get("/.well-known/oauth-authorization-server/*", (c) => serverDoc(c))
@@ -263,21 +298,29 @@ export const mcpOAuth = new Hono()
     const challenge = createHash("sha256").update(verifier).digest("base64url")
     if (verifier.length < 43 || challenge !== pending.challenge)
       return fail("invalid_grant", "PKCE verification failed")
-    if (!(await canTarget(pending.userId, pending.target)))
+    if (
+      !(await canTarget(pending.userId, pending.target, !!pending.adminPolicy))
+    )
       return fail("invalid_grant", "the approved target no longer exists")
+    const permissions = pending.adminPolicy
+      ? { admin: [`${pending.target.kind}:${pending.target.id}`] }
+      : { [pending.target.kind]: [pending.target.id] }
+    const metadata = pending.adminPolicy
+      ? { mode: "tools", adminPolicy: pending.adminPolicy, oauth: true }
+      : { mode: pending.mode, oauth: true }
     const created = await auth.api.createApiKey({
       body: {
         name: `${pending.clientName} (OAuth)`.slice(0, 120),
         userId: pending.userId,
-        permissions: { [pending.target.kind]: [pending.target.id] },
-        metadata: { mode: pending.mode, oauth: true },
+        permissions,
+        metadata,
         expiresIn: null,
       },
     })
     return c.json({
       access_token: created.key,
       token_type: "Bearer",
-      scope: "mcp",
+      scope: pending.adminPolicy ? "mcp:admin" : "mcp",
     })
   })
 
@@ -289,6 +332,17 @@ function resourceDoc(c: Context) {
     bearer_methods_supported: ["header"],
     scopes_supported: ["mcp"],
     resource_name: "keyhall",
+  })
+}
+
+function adminResourceDoc(c: Context) {
+  const origin = requestOrigin(c)
+  return c.json({
+    resource: `${origin}/mcp/admin`,
+    authorization_servers: [origin],
+    bearer_methods_supported: ["header"],
+    scopes_supported: ["mcp:admin"],
+    resource_name: "keyhall (admin)",
   })
 }
 
@@ -304,7 +358,7 @@ function serverDoc(c: Context) {
     grant_types_supported: ["authorization_code"],
     code_challenge_methods_supported: ["S256"],
     token_endpoint_auth_methods_supported: ["none"],
-    scopes_supported: ["mcp"],
+    scopes_supported: ["mcp", "mcp:admin"],
   })
 }
 
@@ -316,9 +370,13 @@ export const mcpOAuthConsent = new Hono<AdminEnv>()
   .post("/check", async (c) => {
     const checked = checkRequest(await c.req.json())
     if ("error" in checked) return c.json({ error: checked.error }, 400)
+    const adminControlPlane = isAdminOAuthRequest(checked.params)
+    if (adminControlPlane && c.get("session").user.role !== "admin")
+      return c.json({ error: "admin role required for /mcp/admin" }, 403)
     return c.json({
       client: checked.client.name,
       redirectHost: new URL(checked.params.redirect_uri).host,
+      ...(adminControlPlane ? { admin: true } : {}),
     })
   })
   .post("/approve", async (c) => {
@@ -329,13 +387,33 @@ export const mcpOAuthConsent = new Hono<AdminEnv>()
           id: z.string().min(1),
         }),
         mode: z.enum(["tools", "code"]).default("tools"),
+        adminPolicy: z.enum(["direct", "provisioner"]).optional(),
       })
       .safeParse(await c.req.json())
     if (!input.success)
       return c.json({ error: z.prettifyError(input.error) }, 400)
     const checked = checkRequest(input.data.request)
     if ("error" in checked) return c.json({ error: checked.error }, 400)
-    if (!(await canTarget(c.get("session").user.id, input.data.target)))
+    const adminControlPlane =
+      isAdminOAuthRequest(checked.params) || !!input.data.adminPolicy
+    if (adminControlPlane && c.get("session").user.role !== "admin")
+      return c.json({ error: "admin role required for /mcp/admin" }, 403)
+    if (
+      adminControlPlane &&
+      input.data.target.kind !== "org" &&
+      input.data.target.kind !== "project"
+    )
+      return c.json(
+        { error: "admin MCP tokens require an org or project target" },
+        400
+      )
+    if (
+      !(await canTarget(
+        c.get("session").user.id,
+        input.data.target,
+        adminControlPlane
+      ))
+    )
       return c.json({ error: "token target not found" }, 404)
     const { params, client } = checked
     const code = storeCode({
@@ -344,7 +422,10 @@ export const mcpOAuthConsent = new Hono<AdminEnv>()
       redirectUri: params.redirect_uri,
       challenge: params.code_challenge,
       target: input.data.target,
-      mode: input.data.mode,
+      mode: adminControlPlane ? "tools" : input.data.mode,
+      ...(adminControlPlane
+        ? { adminPolicy: input.data.adminPolicy ?? "provisioner" }
+        : {}),
       userId: c.get("session").user.id,
       expires: Date.now() + CODE_TTL,
     })
