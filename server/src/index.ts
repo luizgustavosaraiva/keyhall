@@ -1,5 +1,6 @@
 import "./http.js"
-import { readFileSync } from "node:fs"
+import type { AddressInfo } from "node:net"
+import { resolve } from "node:path"
 import { serve } from "@hono/node-server"
 import { serveStatic } from "@hono/node-server/serve-static"
 import { Hono } from "hono"
@@ -11,6 +12,7 @@ import { assertEncryptionKey } from "./crypto.js"
 import { runMigrations } from "./db/migrate.js"
 import { startAuditMaintenance } from "./mcp/audit.js"
 import { handleMcp } from "./mcp/gateway.js"
+import { startTaskMaintenance } from "./mcp/tasks.js"
 import { notifications, notificationWebhooks } from "./notifications.js"
 import { admin } from "./routes/admin.js"
 import { adminAudit } from "./routes/admin-audit.js"
@@ -26,16 +28,13 @@ import { proxy } from "./routes/proxy.js"
 import { secretsApi } from "./routes/secrets.js"
 import { announceSetup, setup } from "./routes/setup.js"
 import { adminTeam, invite, me } from "./routes/team.js"
+import { version } from "./version.js"
 
 assertEncryptionKey()
 runMigrations()
 startAuditMaintenance()
+startTaskMaintenance()
 await announceSetup()
-
-// The root package.json holds the release version (src/ and dist/ sit at the same depth).
-const { version } = JSON.parse(
-  readFileSync(new URL("../../package.json", import.meta.url), "utf8")
-) as { version: string }
 
 const app = new Hono()
 
@@ -109,13 +108,24 @@ app.use("/api/secrets", requireToken)
 app.route("/api/secrets", secretsApi)
 
 // In production the panel (web/dist) is served by the same process.
-app.use("/*", serveStatic({ root: "../web/dist" }))
-app.get("*", serveStatic({ path: "../web/dist/index.html" }))
+const panel = resolve(import.meta.dirname, "../../web/dist")
+app.use("/*", serveStatic({ root: panel }))
+app.get("*", serveStatic({ root: panel, path: "index.html" }))
+
+export function listeningUrl({ address, family, port }: AddressInfo) {
+  const host =
+    address === "0.0.0.0"
+      ? "127.0.0.1"
+      : family === "IPv6"
+        ? `[${address === "::" ? "::1" : address}]`
+        : address
+  return `http://${host}:${port}`
+}
 
 const port = Number(process.env.PORT ?? 8787)
-serve(
+export const server = serve(
   { fetch: app.fetch, port, hostname: process.env.HOST ?? "127.0.0.1" },
   (info) => {
-    console.log(`keyhall listening on http://${info.address}:${info.port}`)
+    console.log(`keyhall listening on ${listeningUrl(info)}`)
   }
 )

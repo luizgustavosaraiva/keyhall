@@ -2,15 +2,19 @@
 
 From an empty install to an AI agent calling tools through keyhall, in about ten minutes.
 
-You need a running keyhall. If you don't have one yet, follow
-[Deploy with Docker](deploy/docker.md) (or [from source](deploy/from-source.md)) and come back
-when the log shows the setup code.
+For a local install with Node.js 24 or later, run `npx keyhall --open` once the package is
+published. To try the current checkout, run `pnpm install --frozen-lockfile`, `pnpm pack:npm`,
+then `npx --package ./dist/keyhall-<version>.tgz keyhall --open`.
+
+The CLI keeps the SQLite database and generated keys in `~/.keyhall` by default. Use `--data-dir`
+for another directory, or `--host` and `--port` for a different listen address. To run on a
+server, see [Deploy with Docker](deploy/docker.md) or [Deploy from source](deploy/from-source.md).
 
 ## 1. Create the administrator account
 
 Open keyhall in the browser. The first screen asks for:
 
-- the **setup code** printed in the server log (`docker compose logs keyhall`);
+- the **setup code** printed in the terminal or server log (`docker compose logs keyhall`);
 - your name, e-mail and password;
 - the name of your first **organization** (you can rename it later).
 

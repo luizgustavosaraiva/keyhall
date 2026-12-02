@@ -2,6 +2,7 @@ import { and, eq, inArray, or, type SQL } from "drizzle-orm"
 import { auth } from "./auth.js"
 import { db } from "./db/index.js"
 import {
+  apikey,
   connection,
   member,
   memberConnection,
@@ -243,4 +244,29 @@ export async function resolveToken(key: string): Promise<Access | undefined> {
         owner.role === "admin" && tokenCanElicit(apiKey.metadata),
     },
   }
+}
+
+// A background execution may resume after its original request has ended.
+export async function refreshTaskLinks(access: Access) {
+  const key = db
+    .select({
+      enabled: apikey.enabled,
+      expiresAt: apikey.expiresAt,
+      permissions: apikey.permissions,
+      ownerId: apikey.referenceId,
+    })
+    .from(apikey)
+    .where(eq(apikey.id, access.token.id))
+    .get()
+  if (
+    !key?.enabled ||
+    key.ownerId !== access.token.userId ||
+    (key.expiresAt && key.expiresAt.getTime() <= Date.now())
+  )
+    return []
+  const currentTarget = await findTarget(
+    key.ownerId,
+    key.permissions ? JSON.parse(key.permissions) : null
+  )
+  return currentTarget ? linksFor(currentTarget) : []
 }

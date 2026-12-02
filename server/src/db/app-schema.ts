@@ -418,3 +418,31 @@ export const toolCall = sqliteTable(
     index("tool_call_created_idx").on(t.createdAt, t.id),
   ]
 )
+
+export const mcpTask = sqliteTable(
+  "mcp_task",
+  {
+    id: text("id").primaryKey(),
+    tokenId: text("token_id").notNull(),
+    orgId: text("org_id").notNull(),
+    connectionId: text("connection_id").references(() => connection.id, {
+      onDelete: "set null",
+    }),
+    tool: text("tool").notNull(),
+    status: text("status", {
+      enum: ["working", "input_required", "completed", "failed", "cancelled"],
+    }).notNull(),
+    approvalId: text("approval_id").references(() => toolApproval.id, {
+      onDelete: "set null",
+    }),
+    resultEnc: text("result_enc"),
+    error: text("error"),
+    ttlMs: integer("ttl_ms").notNull(),
+    expiresAt: integer("expires_at", { mode: "timestamp_ms" }).notNull(),
+    ...timestamps,
+  },
+  (t) => [
+    index("mcp_task_token_created_idx").on(t.tokenId, t.createdAt, t.id),
+    index("mcp_task_expires_idx").on(t.expiresAt),
+  ]
+)

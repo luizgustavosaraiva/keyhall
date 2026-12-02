@@ -50,7 +50,7 @@ function argsSummary(args: Call["args"]) {
   return shortened
 }
 
-function location(access: Access, link: Link | undefined) {
+export function auditLocation(access: Access, link: Link | undefined) {
   if (link) return { orgId: link.project.orgId, projectId: link.project.id }
   const { target } = access
   if (target.kind === "project")
@@ -84,7 +84,7 @@ export async function auditMcp<T>(
     throw error
   } finally {
     try {
-      const { orgId, projectId } = location(access, call.link)
+      const { orgId, projectId } = auditLocation(access, call.link)
       if (orgId) {
         db.insert(toolCall)
           .values({
