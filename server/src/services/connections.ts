@@ -582,6 +582,15 @@ export async function createConnection(data: ConnectionInput): Promise<{
   }
 }
 
+export async function deleteConnection(id: string) {
+  stopStdio(id)
+  const res = await db
+    .delete(connection)
+    .where(eq(connection.id, id))
+    .returning({ id: connection.id })
+  return res.length > 0
+}
+
 export async function listConnectionTools(conn: ConnectionRow) {
   const { tools } =
     conn.kind === "api"

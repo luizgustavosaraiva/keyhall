@@ -335,14 +335,20 @@ export const memberSkill = sqliteTable(
   (t) => [primaryKey({ columns: [t.memberId, t.skillId] })]
 )
 
-// A call to a tool that needs approval. The agent's call waits a little for the decision; an
-// approval then holds for that exact call (same token, tool and arguments) until it expires,
-// and is used once. callKey = SHA-256 of token, connection, tool and arguments.
+// A call to a tool or Admin MCP action that needs approval. The agent's call waits a little
+// for the decision; an approval then holds for that exact call until it expires, and is used
+// once. callKey = SHA-256 of token, target, tool/action and canonical arguments.
 export const toolApproval = sqliteTable("tool_approval", {
   id: text("id").primaryKey(),
-  connectionId: text("connection_id")
-    .notNull()
-    .references(() => connection.id, { onDelete: "cascade" }),
+  kind: text("kind", { enum: ["tool", "admin_action"] })
+    .default("tool")
+    .notNull(),
+  connectionId: text("connection_id").references(() => connection.id, {
+    onDelete: "cascade",
+  }),
+  targetProjectId: text("target_project_id").references(() => project.id, {
+    onDelete: "cascade",
+  }),
   tool: text("tool").notNull(),
   // The name the agent called (with the connection prefix).
   exposedName: text("exposed_name").notNull(),

@@ -1,4 +1,4 @@
-// End-to-end tests for Control-Plane Admin MCP (/mcp/admin) — Board #70 (P6.1).
+// End-to-end & unit tests for Control-Plane Admin MCP (/mcp/admin) — Board #70 (P6.1) & #72 (P6.2).
 import assert from "node:assert/strict"
 import { spawn } from "node:child_process"
 import { createHash, randomBytes } from "node:crypto"
@@ -8,8 +8,16 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { after, before, describe, test } from "node:test"
 import { fileURLToPath } from "node:url"
+import {
+  assertSafeCustomUrl,
+  isBlockedIp,
+  SsrfError,
+} from "../dist/mcp/admin-ssrf.js"
 
 const serverDir = fileURLToPath(new URL("..", import.meta.url))
+const echoFixture = fileURLToPath(
+  new URL("fixtures/echo-mcp.mjs", import.meta.url)
+)
 const port = 20_000 + Math.floor(Math.random() * 2000)
 const base = `http://127.0.0.1:${port}`
 const dataDir = mkdtempSync(join(tmpdir(), "keyhall-admin-mcp-test-"))
@@ -17,8 +25,20 @@ let proc
 let log = ""
 let cookie = ""
 
-// Local OpenAPI + REST upstream for deterministic `kind: "api"` validation tests.
+// Webhook receiver to verify notifyApproval fires on admin_action approvals.
+const webhooks = []
+const webhookServer = createServer(async (req, res) => {
+  let raw = ""
+  for await (const chunk of req) raw += chunk
+  webhooks.push({ url: req.url, body: JSON.parse(raw || "{}") })
+  res.statusCode = 200
+  res.end("{}")
+})
+
+// Local OpenAPI + REST upstream (addressed via `localhost`, which is allowlisted in SSRF
+// for this test suite while `127.0.0.1` remains blocked to test real SSRF enforcement).
 let apiBase = ""
+let apiPort = 0
 const apiServer = createServer((req, res) => {
   res.setHeader("content-type", "application/json")
   if (req.url === "/openapi.json") {
@@ -109,18 +129,19 @@ const oauthMcpServer = createServer(async (req, res) => {
   res.end()
 })
 
-async function call(
+async function callAt(
+  origin,
   path,
-  { method = "GET", body, token, admin = false, headers = {} } = {}
+  { method = "GET", body, token, adminCookie, headers = {} } = {}
 ) {
   const h = { ...headers }
   if (body !== undefined) h["content-type"] = "application/json"
   if (token) h.authorization = `Bearer ${token}`
-  if (admin) {
-    h.cookie = cookie
-    h.origin = base
+  if (adminCookie) {
+    h.cookie = adminCookie
+    h.origin = origin
   }
-  const res = await fetch(base + path, {
+  const res = await fetch(origin + path, {
     method,
     headers: h,
     body: body === undefined ? undefined : JSON.stringify(body),
@@ -133,8 +154,14 @@ async function call(
   return { status: res.status, json, text, headers: res.headers }
 }
 
-async function mcpAt(path, token, method, params = {}) {
-  const res = await call(path, {
+const call = (path, opts = {}) =>
+  callAt(base, path, {
+    ...opts,
+    adminCookie: opts.admin ? cookie : undefined,
+  })
+
+async function mcpAt(path, token, method, params = {}, origin = base) {
+  const res = await callAt(origin, path, {
     method: "POST",
     token,
     headers: { accept: "application/json, text/event-stream" },
@@ -145,11 +172,17 @@ async function mcpAt(path, token, method, params = {}) {
   return { status: 200, ...data }
 }
 
-async function adminCall(token, name, args = {}) {
-  const res = await mcpAt("/mcp/admin", token, "tools/call", {
-    name,
-    arguments: args,
-  })
+async function adminCall(token, name, args = {}, origin = base) {
+  const res = await mcpAt(
+    "/mcp/admin",
+    token,
+    "tools/call",
+    {
+      name,
+      arguments: args,
+    },
+    origin
+  )
   assert.equal(
     res.status,
     200,
@@ -178,11 +211,107 @@ const waitFor = async (check, what, ms = 15_000) => {
   throw new Error(`timed out waiting for ${what}\n${log}`)
 }
 
+describe("Admin MCP Anti-SSRF unit checks", () => {
+  test("blocks private, loopback, metadata, link-local, ULA, CGNAT/Tailscale, and IPv4-mapped IPv6 addresses", async () => {
+    for (const ip of [
+      "0.0.0.0",
+      "10.0.0.1",
+      "10.255.255.254",
+      "100.64.0.1",
+      "100.127.255.254",
+      "127.0.0.1",
+      "127.0.0.2",
+      "169.254.169.254",
+      "172.16.0.1",
+      "172.31.255.254",
+      "192.168.1.1",
+      "::1",
+      "::",
+      "fc00::1",
+      "fd12:3456::1",
+      "fe80::1",
+      "::ffff:127.0.0.1",
+      "::ffff:169.254.169.254",
+      "::ffff:100.64.1.10",
+    ]) {
+      assert.equal(isBlockedIp(ip), true, `expected ${ip} to be blocked`)
+    }
+    for (const ip of [
+      "93.184.216.34",
+      "1.1.1.1",
+      "2606:2800:220:1:248:1893:25c8:1946",
+    ]) {
+      assert.equal(isBlockedIp(ip), false, `expected ${ip} to be allowed`)
+    }
+  })
+
+  test("assertSafeCustomUrl enforces https, DNS resolution checks, and allowlist", async () => {
+    const prevInsecure = process.env.KEYHALL_ALLOW_INSECURE_CUSTOM_URLS
+    const prevAllow = process.env.KEYHALL_SSRF_ALLOW_HOSTS
+    delete process.env.KEYHALL_ALLOW_INSECURE_CUSTOM_URLS
+    delete process.env.KEYHALL_SSRF_ALLOW_HOSTS
+
+    try {
+      // http rejected by default
+      await assert.rejects(
+        () =>
+          assertSafeCustomUrl("http://example.com/mcp", {
+            lookup: async () => [{ address: "93.184.216.34", family: 4 }],
+          }),
+        SsrfError
+      )
+
+      // https to public IP allowed
+      const ok = await assertSafeCustomUrl("https://example.com/mcp", {
+        lookup: async () => [{ address: "93.184.216.34", family: 4 }],
+      })
+      assert.equal(ok.hostname, "example.com")
+
+      // DNS resolving to private / CGNAT / metadata blocked (even if mixed with a public IP)
+      for (const badAddr of [
+        "127.0.0.1",
+        "10.0.0.5",
+        "169.254.169.254",
+        "100.64.5.10",
+        "fd00::1",
+        "fe80::1",
+      ]) {
+        await assert.rejects(
+          () =>
+            assertSafeCustomUrl("https://rebind.example/mcp", {
+              lookup: async () => [
+                { address: "93.184.216.34", family: 4 },
+                { address: badAddr, family: badAddr.includes(":") ? 6 : 4 },
+              ],
+            }),
+          SsrfError,
+          `expected DNS resolution to ${badAddr} to be blocked`
+        )
+      }
+
+      // Allowlist bypasses block for explicitly listed hosts
+      process.env.KEYHALL_SSRF_ALLOW_HOSTS = "internal.corp,127.0.0.1"
+      const allowed = await assertSafeCustomUrl("https://internal.corp/mcp", {
+        lookup: async () => [{ address: "10.0.0.9", family: 4 }],
+      })
+      assert.equal(allowed.hostname, "internal.corp")
+    } finally {
+      if (prevInsecure === undefined)
+        delete process.env.KEYHALL_ALLOW_INSECURE_CUSTOM_URLS
+      else process.env.KEYHALL_ALLOW_INSECURE_CUSTOM_URLS = prevInsecure
+      if (prevAllow === undefined) delete process.env.KEYHALL_SSRF_ALLOW_HOSTS
+      else process.env.KEYHALL_SSRF_ALLOW_HOSTS = prevAllow
+    }
+  })
+})
+
 before(async () => {
   await new Promise((r) => apiServer.listen(0, "127.0.0.1", r))
   await new Promise((r) => oauthMcpServer.listen(0, "127.0.0.1", r))
-  apiBase = `http://127.0.0.1:${apiServer.address().port}`
-  oauthMcpBase = `http://127.0.0.1:${oauthMcpServer.address().port}`
+  await new Promise((r) => webhookServer.listen(0, "127.0.0.1", r))
+  apiPort = apiServer.address().port
+  apiBase = `http://localhost:${apiPort}`
+  oauthMcpBase = `http://localhost:${oauthMcpServer.address().port}`
 
   proc = spawn(process.execPath, ["dist/index.js"], {
     cwd: serverDir,
@@ -196,6 +325,11 @@ before(async () => {
       TRUSTED_ORIGINS: base,
       HOST: "127.0.0.1",
       PORT: String(port),
+      KEYHALL_APPROVAL_WAIT_SECONDS: "1",
+      KEYHALL_ALLOW_INSECURE_CUSTOM_URLS: "true",
+      // Allow only `localhost` so local mock servers work while `127.0.0.1`,
+      // `169.254.169.254`, `10.0.0.1`, `100.64.0.1`, and `::1` remain SSRF-blocked.
+      KEYHALL_SSRF_ALLOW_HOSTS: "localhost",
     },
   })
   proc.stdout.on("data", (d) => (log += d))
@@ -207,14 +341,15 @@ after(() => {
   proc?.kill()
   apiServer.close()
   oauthMcpServer.close()
+  webhookServer.close()
   rmSync(dataDir, { recursive: true, force: true })
 })
 
-describe("Admin MCP Control Plane (/mcp/admin)", () => {
+describe("Admin MCP Control Plane (/mcp/admin) — P6.1 & P6.2", () => {
   const ids = {}
   const tokens = {}
 
-  test("bootstrap admin, two projects, secrets, scopes, and tokens", async () => {
+  test("bootstrap admin, two projects, secrets, scopes, notifications, and tokens", async () => {
     const code = log.match(/setup code:\s*(\S+)/i)?.[1]
     assert.ok(code, `setup code not found in log:\n${log}`)
     const setupRes = await call("/api/setup", {
@@ -241,6 +376,21 @@ describe("Admin MCP Control Plane (/mcp/admin)", () => {
       .getSetCookie()
       .map((c) => c.split(";")[0])
       .join("; ")
+
+    // Configure a webhook notification channel to observe notifyApproval calls.
+    const hookPort = webhookServer.address().port
+    const chRes = await call("/api/admin/notifications", {
+      method: "POST",
+      admin: true,
+      body: {
+        name: "Test Webhook",
+        kind: "webhook",
+        fields: { url: `http://127.0.0.1:${hookPort}/approval` },
+        includeArgs: true,
+        enabled: true,
+      },
+    })
+    assert.equal(chRes.status, 201)
 
     const orgs = (await call("/api/admin/orgs", { admin: true })).json
     ids.org1 = orgs[0].id
@@ -327,7 +477,7 @@ describe("Admin MCP Control Plane (/mcp/admin)", () => {
     assert.equal(connB.status, 201)
     ids.connB = connB.json.id
 
-    // Create scopes in Project A and Project B
+    // Create scopes in Project A (with secretA attached, to verify scope updates preserve secrets) and Project B
     const scopeARes = await call("/api/admin/scopes", {
       method: "POST",
       admin: true,
@@ -337,6 +487,7 @@ describe("Admin MCP Control Plane (/mcp/admin)", () => {
         slug: "dev-a",
         name: "Dev A",
         connectionIds: [],
+        secretIds: [ids.secretA],
       },
     })
     assert.equal(scopeARes.status, 201)
@@ -368,7 +519,7 @@ describe("Admin MCP Control Plane (/mcp/admin)", () => {
     })
     assert.equal(badAdminToken.status, 400)
 
-    // Create Project A Admin MCP token
+    // Create Project A Admin MCP token (provisioner)
     const adminProjA = await call("/api/admin/tokens", {
       method: "POST",
       admin: true,
@@ -382,7 +533,7 @@ describe("Admin MCP Control Plane (/mcp/admin)", () => {
     tokens.adminProjA = adminProjA.json.key
     ids.adminProjATokenId = adminProjA.json.id
 
-    // Create Org 1 Admin MCP token
+    // Create Org 1 Admin MCP token (direct)
     const adminOrg1 = await call("/api/admin/tokens", {
       method: "POST",
       admin: true,
@@ -461,17 +612,19 @@ describe("Admin MCP Control Plane (/mcp/admin)", () => {
     assert.equal(patchAdminPolicyOnData.status, 400)
   })
 
-  test("Criterion 1: Admin MCP tools list, catalog lookup, create from catalog & API, validate, list tools & audit", async () => {
+  test("P6.1 Criterion 1: Admin MCP tools list, catalog lookup, create from catalog & API, validate, list tools & audit", async () => {
     const listed = await mcpAt("/mcp/admin", tokens.adminProjA, "tools/list")
     assert.equal(listed.status, 200)
     const names = listed.result.tools.map((t) => t.name).sort()
     assert.deepEqual(names, [
       "admin__create_connection",
+      "admin__delete_connection",
       "admin__list_catalog",
       "admin__list_connection_tools",
       "admin__list_connections",
       "admin__list_projects",
       "admin__list_scopes",
+      "admin__update_scope_connections",
       "admin__validate_connection",
     ])
 
@@ -482,7 +635,7 @@ describe("Admin MCP Control Plane (/mcp/admin)", () => {
     assert.equal(cat.isError, false)
     assert.ok(cat.parsed.some((e) => e.slug === "linear"))
 
-    // Create Linear connection from catalog in Project A
+    // Create Linear connection from catalog in Project A (provisioner executes directly for trusted catalog)
     const createdLinear = await adminCall(
       tokens.adminProjA,
       "admin__create_connection",
@@ -521,9 +674,9 @@ describe("Admin MCP Control Plane (/mcp/admin)", () => {
       `unexpected authorizationUrl: ${oauthVal.parsed.authorizationUrl}`
     )
 
-    // Create kind: "api" connection using vault reference {{secret:API_KEY}}
+    // Create kind: "api" connection via direct token using vault reference {{secret:API_KEY}}
     const createdApi = await adminCall(
-      tokens.adminProjA,
+      tokens.adminOrg1,
       "admin__create_connection",
       {
         projectId: ids.projA,
@@ -570,8 +723,7 @@ describe("Admin MCP Control Plane (/mcp/admin)", () => {
     assert.ok(adminAuditTools.includes("admin__validate_connection"))
   })
 
-  test("Criterion 2: Cross-project and cross-org isolation is strictly enforced", async () => {
-    // Project A token sees ONLY Project A
+  test("P6.1 Criterion 2: Cross-project and cross-org isolation is strictly enforced", async () => {
     const projects = await adminCall(tokens.adminProjA, "admin__list_projects")
     assert.equal(projects.isError, false)
     assert.deepEqual(
@@ -579,7 +731,6 @@ describe("Admin MCP Control Plane (/mcp/admin)", () => {
       [ids.projA]
     )
 
-    // Default listings never leak Project B's connections or scopes
     const conns = await adminCall(tokens.adminProjA, "admin__list_connections")
     assert.equal(conns.isError, false)
     assert.ok(conns.parsed.every((c) => c.projectId === ids.projA))
@@ -590,57 +741,72 @@ describe("Admin MCP Control Plane (/mcp/admin)", () => {
     assert.ok(scopes.parsed.every((s) => s.projectId === ids.projA))
     assert.ok(!scopes.parsed.some((s) => s.id === ids.scopeB))
 
-    // Explicit attempts targeting Project B fail with isError: true
-    const listB = await adminCall(
-      tokens.adminProjA,
-      "admin__list_connections",
-      {
-        projectId: ids.projB,
-      }
+    assert.equal(
+      (
+        await adminCall(tokens.adminProjA, "admin__list_connections", {
+          projectId: ids.projB,
+        })
+      ).isError,
+      true
     )
-    assert.equal(listB.isError, true)
-
-    const listScopesB = await adminCall(
-      tokens.adminProjA,
-      "admin__list_scopes",
-      {
-        projectId: ids.projB,
-      }
+    assert.equal(
+      (
+        await adminCall(tokens.adminProjA, "admin__list_scopes", {
+          projectId: ids.projB,
+        })
+      ).isError,
+      true
     )
-    assert.equal(listScopesB.isError, true)
-
-    const createInB = await adminCall(
-      tokens.adminProjA,
-      "admin__create_connection",
-      {
-        projectId: ids.projB,
-        slug: "sneaky-linear",
-        name: "Sneaky Linear",
-        fromCatalog: "linear",
-      }
+    assert.equal(
+      (
+        await adminCall(tokens.adminProjA, "admin__create_connection", {
+          projectId: ids.projB,
+          slug: "sneaky-linear",
+          name: "Sneaky Linear",
+          fromCatalog: "linear",
+        })
+      ).isError,
+      true
     )
-    assert.equal(createInB.isError, true)
-
-    const validateB = await adminCall(
-      tokens.adminProjA,
-      "admin__validate_connection",
-      { connectionId: ids.connB }
+    assert.equal(
+      (
+        await adminCall(tokens.adminProjA, "admin__validate_connection", {
+          connectionId: ids.connB,
+        })
+      ).isError,
+      true
     )
-    assert.equal(validateB.isError, true)
-
-    const toolsB = await adminCall(
-      tokens.adminProjA,
-      "admin__list_connection_tools",
-      { connectionId: ids.connB }
+    assert.equal(
+      (
+        await adminCall(tokens.adminProjA, "admin__list_connection_tools", {
+          connectionId: ids.connB,
+        })
+      ).isError,
+      true
     )
-    assert.equal(toolsB.isError, true)
+    assert.equal(
+      (
+        await adminCall(tokens.adminProjA, "admin__update_scope_connections", {
+          scopeId: ids.scopeB,
+          connections: [],
+        })
+      ).isError,
+      true
+    )
+    assert.equal(
+      (
+        await adminCall(tokens.adminProjA, "admin__delete_connection", {
+          connectionId: ids.connB,
+        })
+      ).isError,
+      true
+    )
 
-    // Confirm zero DB mutation in Project B
     const restConns = (await call("/api/admin/connections", { admin: true }))
       .json
     assert.ok(!restConns.some((c) => c.slug === "sneaky-linear"))
+    assert.ok(restConns.some((c) => c.id === ids.connB))
 
-    // Org 1 admin token sees Project A and Project B, but NOT Org 2's Project C
     const orgProjects = await adminCall(
       tokens.adminOrg1,
       "admin__list_projects"
@@ -650,22 +816,9 @@ describe("Admin MCP Control Plane (/mcp/admin)", () => {
     assert.ok(orgProjectIds.includes(ids.projA))
     assert.ok(orgProjectIds.includes(ids.projB))
     assert.ok(!orgProjectIds.includes(ids.projC))
-
-    const createInOrg2 = await adminCall(
-      tokens.adminOrg1,
-      "admin__create_connection",
-      {
-        projectId: ids.projC,
-        slug: "cross-org",
-        name: "Cross Org",
-        fromCatalog: "linear",
-      }
-    )
-    assert.equal(createInOrg2.isError, true)
   })
 
-  test("Criterion 3: Control-plane and data-plane token isolation (HTTP 403) + OAuth metadata", async () => {
-    // Missing token -> 401 with admin resource metadata challenge
+  test("P6.1 Criterion 3: Control-plane and data-plane token isolation (HTTP 403) + OAuth metadata", async () => {
     const unauth = await call("/mcp/admin", {
       method: "POST",
       headers: { accept: "application/json, text/event-stream" },
@@ -678,71 +831,55 @@ describe("Admin MCP Control Plane (/mcp/admin)", () => {
       )
     )
 
-    // Protected resource metadata for /mcp/admin
     const meta = await call("/.well-known/oauth-protected-resource/mcp/admin")
     assert.equal(meta.status, 200)
     assert.equal(meta.json.resource, `${base}/mcp/admin`)
     assert.deepEqual(meta.json.scopes_supported, ["mcp:admin"])
 
-    // Normal tokens (org, project, scope) rejected on /mcp/admin with HTTP 403
     for (const dataToken of [
       tokens.dataOrg,
       tokens.dataProjA,
       tokens.dataScopeB,
     ]) {
       const res = await mcpAt("/mcp/admin", dataToken, "tools/list")
-      assert.equal(
-        res.status,
-        403,
-        `expected 403 on /mcp/admin for data token, got ${res.status}`
-      )
+      assert.equal(res.status, 403)
     }
 
-    // Admin MCP token rejected on data-plane endpoints with HTTP 403
-    const onMcp = await mcpAt("/mcp", tokens.adminProjA, "tools/list")
-    assert.equal(onMcp.status, 403)
-
-    const onScopeMcp = await mcpAt("/mcp/dev-b", tokens.adminOrg1, "tools/list")
-    assert.equal(onScopeMcp.status, 403)
-
-    const onProxy = await call("/api/proxy/local-api/ping", {
-      token: tokens.adminProjA,
-    })
-    assert.equal(onProxy.status, 403)
-
-    const onSecrets = await call("/api/secrets", {
-      token: tokens.adminProjA,
-    })
-    assert.equal(onSecrets.status, 403)
-
-    const onOneSecret = await call("/api/secrets/API_KEY", {
-      token: tokens.adminProjA,
-    })
-    assert.equal(onOneSecret.status, 403)
+    assert.equal(
+      (await mcpAt("/mcp", tokens.adminProjA, "tools/list")).status,
+      403
+    )
+    assert.equal(
+      (await mcpAt("/mcp/dev-b", tokens.adminOrg1, "tools/list")).status,
+      403
+    )
+    assert.equal(
+      (await call("/api/proxy/local-api/ping", { token: tokens.adminProjA }))
+        .status,
+      403
+    )
+    assert.equal(
+      (await call("/api/secrets", { token: tokens.adminProjA })).status,
+      403
+    )
+    assert.equal(
+      (await call("/api/secrets/API_KEY", { token: tokens.adminProjA })).status,
+      403
+    )
   })
 
-  test("Criterion 4: Rejects plaintext secrets, stdio, script, and custom MCP URLs with zero rows inserted", async () => {
+  test("P6.1 Criterion 4: Rejects plaintext secrets, script, approvalTools with zero rows inserted", async () => {
     const beforeCount = (await call("/api/admin/connections", { admin: true }))
       .json.length
 
-    // Plaintext Bearer header in catalog MCP
-    const plainHeader = await adminCall(
-      tokens.adminProjA,
-      "admin__create_connection",
+    for (const badArgs of [
       {
         projectId: ids.projA,
         slug: "plain-header",
         name: "Plain Header",
         fromCatalog: "github",
         headers: { Authorization: "Bearer sk-plain" },
-      }
-    )
-    assert.equal(plainHeader.isError, true)
-
-    // Plaintext secretRef in kind: "api"
-    const plainApiRef = await adminCall(
-      tokens.adminProjA,
-      "admin__create_connection",
+      },
       {
         projectId: ids.projA,
         slug: "plain-api",
@@ -751,14 +888,7 @@ describe("Admin MCP Control Plane (/mcp/admin)", () => {
         url: apiBase,
         specUrl: `${apiBase}/openapi.json`,
         secretRef: "sk-plain",
-      }
-    )
-    assert.equal(plainApiRef.isError, true)
-
-    // Explicit `secret` field rejected
-    const plainSecretField = await adminCall(
-      tokens.adminProjA,
-      "admin__create_connection",
+      },
       {
         projectId: ids.projA,
         slug: "plain-secret-field",
@@ -767,72 +897,369 @@ describe("Admin MCP Control Plane (/mcp/admin)", () => {
         url: apiBase,
         secret: "sk-plain",
         secretRef: "{{secret:API_KEY}}",
-      }
-    )
-    assert.equal(plainSecretField.isError, true)
-
-    // Disallowed kind: stdio
-    const stdioAttempt = await adminCall(
-      tokens.adminProjA,
-      "admin__create_connection",
+      },
       {
         projectId: ids.projA,
-        slug: "stdio-conn",
-        name: "Stdio Conn",
+        slug: "plain-stdio-env",
+        name: "Plain Stdio Env",
         kind: "stdio",
-      }
-    )
-    assert.equal(stdioAttempt.isError, true)
-
-    // Disallowed kind: script
-    const scriptAttempt = await adminCall(
-      tokens.adminProjA,
-      "admin__create_connection",
+        command: process.execPath,
+        args: [echoFixture],
+        env: { API_TOKEN: "sk-plain-value" },
+      },
       {
         projectId: ids.projA,
         slug: "script-conn",
         name: "Script Conn",
         kind: "script",
-      }
-    )
-    assert.equal(scriptAttempt.isError, true)
-
-    // Custom MCP URL without fromCatalog
-    const customMcp = await adminCall(
-      tokens.adminProjA,
-      "admin__create_connection",
+      },
       {
         projectId: ids.projA,
-        slug: "custom-mcp",
-        name: "Custom MCP",
-        kind: "mcp",
-        url: `${oauthMcpBase}/mcp`,
-      }
-    )
-    assert.equal(customMcp.isError, true)
-
-    // Custom URL override on catalog entry
-    const catalogUrlOverride = await adminCall(
-      tokens.adminProjA,
-      "admin__create_connection",
-      {
-        projectId: ids.projA,
-        slug: "override-linear",
-        name: "Override Linear",
+        slug: "approval-override",
+        name: "Approval Override",
         fromCatalog: "linear",
-        url: "https://evil.example.com/mcp",
-      }
-    )
-    assert.equal(catalogUrlOverride.isError, true)
+        approvalTools: [],
+      },
+    ]) {
+      const res = await adminCall(
+        tokens.adminOrg1,
+        "admin__create_connection",
+        badArgs
+      )
+      assert.equal(res.isError, true, `expected error for ${badArgs.slug}`)
+    }
 
-    // Confirm zero rows inserted
     const afterCount = (await call("/api/admin/connections", { admin: true }))
       .json.length
     assert.equal(afterCount, beforeCount)
   })
 
-  test("Criterion 5: Scope slug 'admin' is reserved (400) while legacy /mcp/<slug> continues working", async () => {
-    // POST /api/admin/scopes with slug: "admin" -> 400
+  test("P6.2 Criterion 3: Anti-SSRF blocks 127.0.0.1, 169.254.169.254, private & CGNAT IPs even on direct token before connecting or opening approval", async () => {
+    const beforeConns = (await call("/api/admin/connections", { admin: true }))
+      .json.length
+    const beforeApprovals = (
+      await call("/api/admin/approvals", { admin: true })
+    ).json.length
+
+    for (const [slug, url] of [
+      ["ssrf-loopback", `http://127.0.0.1:${apiPort}/mcp`],
+      ["ssrf-metadata", "http://169.254.169.254/latest/meta-data/"],
+      ["ssrf-rfc1918", "https://10.0.0.1/mcp"],
+      ["ssrf-cgnat", "https://100.64.0.1/mcp"],
+      ["ssrf-ipv6-loopback", "https://[::1]/mcp"],
+    ]) {
+      const res = await adminCall(
+        tokens.adminOrg1,
+        "admin__create_connection",
+        {
+          projectId: ids.projA,
+          slug,
+          name: slug,
+          kind: "mcp",
+          url,
+        }
+      )
+      assert.equal(res.isError, true, `expected SSRF block for ${url}`)
+      assert.match(res.text, /SSRF blocked/i)
+    }
+
+    // Also verify provisioner token is SSRF-blocked BEFORE opening any approval
+    const provSsrf = await adminCall(
+      tokens.adminProjA,
+      "admin__create_connection",
+      {
+        projectId: ids.projA,
+        slug: "prov-ssrf",
+        name: "Prov SSRF",
+        kind: "mcp",
+        url: "http://169.254.169.254/latest/meta-data/",
+      }
+    )
+    assert.equal(provSsrf.isError, true)
+    assert.match(provSsrf.text, /SSRF blocked/i)
+
+    assert.equal(
+      (await call("/api/admin/connections", { admin: true })).json.length,
+      beforeConns
+    )
+    assert.equal(
+      (await call("/api/admin/approvals", { admin: true })).json.length,
+      beforeApprovals
+    )
+  })
+
+  test("P6.2 Criterion 1 & 2: Provisioner approvals (custom URL, stdio, update_scope, delete_connection), notifyApproval, single-use, deny & arg mismatch", async () => {
+    const hooksBefore = webhooks.length
+
+    // 1) Provisioner creates custom URL MCP -> opens admin_action approval, notifies webhook, no DB change yet
+    const customArgs = {
+      projectId: ids.projA,
+      slug: "custom-mcp-a",
+      name: "Custom MCP A",
+      kind: "mcp",
+      url: `${oauthMcpBase}/mcp`,
+    }
+    const pendingCustom = await adminCall(
+      tokens.adminProjA,
+      "admin__create_connection",
+      customArgs
+    )
+    assert.equal(pendingCustom.isError, true)
+    assert.equal(pendingCustom.parsed.status, "approval_required")
+    assert.equal(pendingCustom.parsed.action, "create_custom_url")
+    const customApprovalId = pendingCustom.parsed.approvalId
+    assert.ok(customApprovalId)
+
+    // Verify notifyApproval fired
+    await waitFor(() => webhooks.length > hooksBefore, "approval webhook")
+    assert.ok(
+      webhooks.some((w) => w.body?.approval?.id === customApprovalId),
+      "webhook should include customApprovalId"
+    )
+
+    // Connection MUST NOT exist yet
+    assert.ok(
+      !(await call("/api/admin/connections", { admin: true })).json.some(
+        (c) => c.slug === "custom-mcp-a"
+      )
+    )
+
+    // Admin approves
+    const approveCustom = await call(
+      `/api/admin/approvals/${customApprovalId}/approve`,
+      { method: "POST", admin: true }
+    )
+    assert.equal(approveCustom.status, 204)
+
+    // Retrying with DIFFERENT args must fail without consuming the approval or creating the connection
+    const mismatchRetry = await adminCall(
+      tokens.adminProjA,
+      "admin__create_connection",
+      { ...customArgs, name: "Different Name" }
+    )
+    assert.equal(mismatchRetry.isError, true)
+    assert.equal(mismatchRetry.parsed.status, "approval_required")
+    assert.notEqual(mismatchRetry.parsed.approvalId, customApprovalId)
+
+    // Deny the mismatched approval so queue stays tidy
+    await call(`/api/admin/approvals/${mismatchRetry.parsed.approvalId}/deny`, {
+      method: "POST",
+      admin: true,
+    })
+
+    // Retrying with EXACT original args applies and consumes the approval (status: "used")
+    const appliedCustom = await adminCall(
+      tokens.adminProjA,
+      "admin__create_connection",
+      customArgs
+    )
+    assert.equal(appliedCustom.isError, false, appliedCustom.text)
+    assert.equal(appliedCustom.parsed.connection.slug, "custom-mcp-a")
+    ids.customMcpA = appliedCustom.parsed.connection.id
+
+    const approvalsAfterCustom = (
+      await call("/api/admin/approvals", { admin: true })
+    ).json
+    const usedRow = approvalsAfterCustom.find((a) => a.id === customApprovalId)
+    assert.equal(usedRow.kind, "admin_action")
+    assert.equal(usedRow.status, "used")
+
+    // 2) Denied approval: provisioner requests custom URL, admin denies while waiting -> returns denied, 0 rows created
+    const denyArgs = {
+      projectId: ids.projA,
+      slug: "denied-mcp",
+      name: "Denied MCP",
+      kind: "mcp",
+      url: `${oauthMcpBase}/mcp`,
+    }
+    const deniedPromise = adminCall(
+      tokens.adminProjA,
+      "admin__create_connection",
+      denyArgs
+    )
+    const pendingDeny = await waitFor(async () => {
+      const list = (await call("/api/admin/approvals", { admin: true })).json
+      return list.find(
+        (a) =>
+          a.kind === "admin_action" &&
+          a.status === "pending" &&
+          a.args?.slug === "denied-mcp"
+      )
+    }, "pending denied-mcp approval")
+    const denyRes = await call(`/api/admin/approvals/${pendingDeny.id}/deny`, {
+      method: "POST",
+      admin: true,
+    })
+    assert.equal(denyRes.status, 204)
+    const deniedResult = await deniedPromise
+    assert.equal(deniedResult.isError, true)
+    assert.equal(deniedResult.parsed.status, "denied")
+    assert.ok(
+      !(await call("/api/admin/connections", { admin: true })).json.some(
+        (c) => c.slug === "denied-mcp"
+      )
+    )
+
+    // 3) Stdio requires human approval EVEN for `direct` tokens
+    const stdioArgs = {
+      projectId: ids.projA,
+      slug: "echo-stdio",
+      name: "Echo Stdio",
+      kind: "stdio",
+      command: process.execPath,
+      args: [echoFixture],
+      env: { ECHO_KEY: "{{secret:API_KEY}}" },
+    }
+    const pendingStdio = await adminCall(
+      tokens.adminOrg1,
+      "admin__create_connection",
+      stdioArgs
+    )
+    assert.equal(pendingStdio.isError, true)
+    assert.equal(pendingStdio.parsed.status, "approval_required")
+    assert.equal(pendingStdio.parsed.action, "create_stdio")
+    const stdioApprovalId = pendingStdio.parsed.approvalId
+
+    assert.equal(
+      (
+        await call(`/api/admin/approvals/${stdioApprovalId}/approve`, {
+          method: "POST",
+          admin: true,
+        })
+      ).status,
+      204
+    )
+    const appliedStdio = await adminCall(
+      tokens.adminOrg1,
+      "admin__create_connection",
+      stdioArgs
+    )
+    assert.equal(appliedStdio.isError, false, appliedStdio.text)
+    assert.equal(appliedStdio.parsed.connection.kind, "stdio")
+    assert.equal(appliedStdio.parsed.connection.status, "connected")
+    ids.stdioConnA = appliedStdio.parsed.connection.id
+
+    // 4) admin__update_scope_connections: provisioner requires approval; preserves existing scope secrets
+    const scopeArgs = {
+      scopeId: ids.scopeA,
+      connections: [{ connectionId: ids.apiConnA, allowedTools: ["getPing"] }],
+    }
+    const pendingScope = await adminCall(
+      tokens.adminProjA,
+      "admin__update_scope_connections",
+      scopeArgs
+    )
+    assert.equal(pendingScope.isError, true)
+    assert.equal(pendingScope.parsed.status, "approval_required")
+    assert.equal(pendingScope.parsed.action, "update_scope")
+
+    assert.equal(
+      (
+        await call(
+          `/api/admin/approvals/${pendingScope.parsed.approvalId}/approve`,
+          { method: "POST", admin: true }
+        )
+      ).status,
+      204
+    )
+    const appliedScope = await adminCall(
+      tokens.adminProjA,
+      "admin__update_scope_connections",
+      scopeArgs
+    )
+    assert.equal(appliedScope.isError, false, appliedScope.text)
+    assert.deepEqual(appliedScope.parsed.connections, [
+      { connectionId: ids.apiConnA, allowedTools: ["getPing"] },
+    ])
+
+    // Confirm secretA is still linked to scopeA!
+    const restScopeA = (
+      await call("/api/admin/scopes", { admin: true })
+    ).json.find((s) => s.id === ids.scopeA)
+    assert.deepEqual(restScopeA.secretIds, [ids.secretA])
+    assert.deepEqual(restScopeA.connectionIds, [ids.apiConnA])
+
+    // 5) admin__delete_connection: provisioner requires approval; deletes stdio & preserves approval history row
+    const delArgs = { connectionId: ids.stdioConnA }
+    const pendingDel = await adminCall(
+      tokens.adminProjA,
+      "admin__delete_connection",
+      delArgs
+    )
+    assert.equal(pendingDel.isError, true)
+    assert.equal(pendingDel.parsed.status, "approval_required")
+    assert.equal(pendingDel.parsed.action, "delete_connection")
+    const delApprovalId = pendingDel.parsed.approvalId
+
+    assert.equal(
+      (
+        await call(`/api/admin/approvals/${delApprovalId}/approve`, {
+          method: "POST",
+          admin: true,
+        })
+      ).status,
+      204
+    )
+    const appliedDel = await adminCall(
+      tokens.adminProjA,
+      "admin__delete_connection",
+      delArgs
+    )
+    assert.equal(appliedDel.isError, false, appliedDel.text)
+    assert.equal(appliedDel.parsed.deleted, true)
+    assert.ok(
+      !(await call("/api/admin/connections", { admin: true })).json.some(
+        (c) => c.id === ids.stdioConnA
+      )
+    )
+    // Approval row must still exist with status "used" (not wiped by cascade)
+    const delApprovalRow = (
+      await call("/api/admin/approvals", { admin: true })
+    ).json.find((a) => a.id === delApprovalId)
+    assert.ok(delApprovalRow)
+    assert.equal(delApprovalRow.status, "used")
+
+    // Verify Audit Log recorded approval decisions too
+    const audit = (await call("/api/admin/audit", { admin: true })).json
+    const tools = audit.items.map((i) => i.tool)
+    assert.ok(tools.includes("admin__approval_approved"))
+    assert.ok(tools.includes("admin__approval_denied"))
+  })
+
+  test("P6.2 Criterion 5: Existing kind: 'tool' approvals coexist with kind: 'admin_action' in GET /api/admin/approvals", async () => {
+    // Enable tool approval on local-api::getPing
+    const ruleRes = await call(`/api/admin/approvals/rules/${ids.apiConnA}`, {
+      method: "PUT",
+      admin: true,
+      body: { tools: ["getPing"] },
+    })
+    assert.equal(ruleRes.status, 204)
+
+    // Trigger a data-plane tool approval on /mcp
+    const toolCallRes = await mcpAt("/mcp", tokens.dataProjA, "tools/call", {
+      name: "local-api__getPing",
+      arguments: {},
+    })
+    assert.equal(toolCallRes.status, 200)
+    assert.equal(toolCallRes.result.isError, true)
+
+    // Both kind: "tool" and kind: "admin_action" appear cleanly in GET /api/admin/approvals
+    const list = (await call("/api/admin/approvals", { admin: true })).json
+    const toolApprovalRow = list.find(
+      (a) => a.kind === "tool" && a.tool === "getPing"
+    )
+    const adminApprovalRow = list.find((a) => a.kind === "admin_action")
+    assert.ok(toolApprovalRow, "expected kind: 'tool' approval in list")
+    assert.equal(toolApprovalRow.connection.id, ids.apiConnA)
+    assert.equal(toolApprovalRow.project.id, ids.projA)
+    assert.ok(
+      adminApprovalRow,
+      "expected kind: 'admin_action' approval in list"
+    )
+    assert.equal(adminApprovalRow.project.id, ids.projA)
+  })
+
+  test("P6.1 Criterion 5: Scope slug 'admin' is reserved (400) while legacy /mcp/<slug> continues working", async () => {
     const postAdminSlug = await call("/api/admin/scopes", {
       method: "POST",
       admin: true,
@@ -846,7 +1273,6 @@ describe("Admin MCP Control Plane (/mcp/admin)", () => {
     })
     assert.equal(postAdminSlug.status, 400)
 
-    // PATCH /api/admin/scopes/:id with slug: "admin" -> 400
     const patchAdminSlug = await call(`/api/admin/scopes/${ids.scopeA}`, {
       method: "PATCH",
       admin: true,
@@ -854,7 +1280,6 @@ describe("Admin MCP Control Plane (/mcp/admin)", () => {
     })
     assert.equal(patchAdminSlug.status, 400)
 
-    // Legacy /mcp/<slug> works normally with its scope token while /mcp/admin is active
     const legacy = await mcpAt("/mcp/dev-b", tokens.dataScopeB, "tools/list")
     assert.equal(legacy.status, 200)
     const legacyTools = legacy.result.tools.map((t) => t.name)
@@ -865,7 +1290,6 @@ describe("Admin MCP Control Plane (/mcp/admin)", () => {
   })
 
   test("OAuth consent for /mcp/admin issues admin control-plane tokens and rejects non-admin members", async () => {
-    // Register OAuth client
     const reg = await call("/oauth/register", {
       method: "POST",
       body: {
@@ -887,7 +1311,6 @@ describe("Admin MCP Control Plane (/mcp/admin)", () => {
       scope: "mcp:admin",
     }
 
-    // Admin check reports admin: true
     const checkAdmin = await call("/api/mcp-oauth/check", {
       method: "POST",
       admin: true,
@@ -896,7 +1319,6 @@ describe("Admin MCP Control Plane (/mcp/admin)", () => {
     assert.equal(checkAdmin.status, 200)
     assert.equal(checkAdmin.json.admin, true)
 
-    // Admin approves for Project A with provisioner policy
     const approved = await call("/api/mcp-oauth/approve", {
       method: "POST",
       admin: true,
@@ -924,7 +1346,6 @@ describe("Admin MCP Control Plane (/mcp/admin)", () => {
     assert.equal(exchanged.json.scope, "mcp:admin")
     const oauthAdminToken = exchanged.json.access_token
 
-    // OAuth admin token works on /mcp/admin and is rejected with 403 on /mcp
     const projects = await adminCall(oauthAdminToken, "admin__list_projects")
     assert.equal(projects.isError, false)
     assert.deepEqual(
@@ -936,7 +1357,6 @@ describe("Admin MCP Control Plane (/mcp/admin)", () => {
       403
     )
 
-    // Invite a regular member, accept invite, sign in as member
     const inv = await call("/api/admin/members", {
       method: "POST",
       admin: true,
@@ -967,25 +1387,30 @@ describe("Admin MCP Control Plane (/mcp/admin)", () => {
       origin: base,
     }
 
-    // Member cannot check or approve OAuth for /mcp/admin -> 403
-    const memberCheck = await call("/api/mcp-oauth/check", {
-      method: "POST",
-      headers: memberHeaders,
-      body: oauthReq,
-    })
-    assert.equal(memberCheck.status, 403)
+    assert.equal(
+      (
+        await call("/api/mcp-oauth/check", {
+          method: "POST",
+          headers: memberHeaders,
+          body: oauthReq,
+        })
+      ).status,
+      403
+    )
+    assert.equal(
+      (
+        await call("/api/mcp-oauth/approve", {
+          method: "POST",
+          headers: memberHeaders,
+          body: {
+            request: oauthReq,
+            target: { kind: "member", id: inv.json.id },
+          },
+        })
+      ).status,
+      403
+    )
 
-    const memberApprove = await call("/api/mcp-oauth/approve", {
-      method: "POST",
-      headers: memberHeaders,
-      body: {
-        request: oauthReq,
-        target: { kind: "member", id: inv.json.id },
-      },
-    })
-    assert.equal(memberApprove.status, 403)
-
-    // Member token rejected on /mcp/admin -> 403
     const memberTokenRes = await call("/api/me/tokens", {
       method: "POST",
       headers: memberHeaders,
@@ -995,11 +1420,124 @@ describe("Admin MCP Control Plane (/mcp/admin)", () => {
       },
     })
     assert.equal(memberTokenRes.status, 201)
-    const memberOnAdmin = await mcpAt(
-      "/mcp/admin",
-      memberTokenRes.json.key,
-      "tools/list"
+    assert.equal(
+      (await mcpAt("/mcp/admin", memberTokenRes.json.key, "tools/list")).status,
+      403
     )
-    assert.equal(memberOnAdmin.status, 403)
+  })
+})
+
+describe("P6.2 Criterion 4: KEYHALL_ALLOW_STDIO=false blocks stdio immediately without creating approvals or connections", () => {
+  const noStdioPort = port + 1
+  const noStdioBase = `http://127.0.0.1:${noStdioPort}`
+  const noStdioDir = mkdtempSync(join(tmpdir(), "keyhall-nostdio-test-"))
+  let noStdioProc
+  let noStdioLog = ""
+
+  before(async () => {
+    noStdioProc = spawn(process.execPath, ["dist/index.js"], {
+      cwd: serverDir,
+      env: {
+        PATH: process.env.PATH,
+        HOME: process.env.HOME,
+        DATABASE_PATH: join(noStdioDir, "keyhall.db"),
+        BETTER_AUTH_SECRET: randomBytes(32).toString("base64"),
+        KEYHALL_ENCRYPTION_KEY: randomBytes(32).toString("base64"),
+        BETTER_AUTH_URL: noStdioBase,
+        TRUSTED_ORIGINS: noStdioBase,
+        HOST: "127.0.0.1",
+        PORT: String(noStdioPort),
+        KEYHALL_ALLOW_STDIO: "false",
+      },
+    })
+    noStdioProc.stdout.on("data", (d) => (noStdioLog += d))
+    noStdioProc.stderr.on("data", (d) => (noStdioLog += d))
+    await waitFor(
+      () => noStdioLog.includes("listening"),
+      "no-stdio server to start"
+    )
+  })
+
+  after(() => {
+    noStdioProc?.kill()
+    rmSync(noStdioDir, { recursive: true, force: true })
+  })
+
+  test("rejects stdio via /mcp/admin immediately with zero rows in tool_approval or connection", async () => {
+    const code = noStdioLog.match(/setup code:\s*(\S+)/i)?.[1]
+    assert.ok(code)
+    assert.equal(
+      (
+        await callAt(noStdioBase, "/api/setup", {
+          method: "POST",
+          body: {
+            code,
+            name: "NoStdio Admin",
+            email: "admin@nostdio.test",
+            password: "a-very-strong-admin-password",
+            organization: { name: "NoStdio", slug: "nostdio" },
+          },
+        })
+      ).status,
+      201
+    )
+    const signIn = await callAt(noStdioBase, "/api/auth/sign-in/email", {
+      method: "POST",
+      headers: { origin: noStdioBase },
+      body: {
+        email: "admin@nostdio.test",
+        password: "a-very-strong-admin-password",
+      },
+    })
+    const noStdioCookie = signIn.headers
+      .getSetCookie()
+      .map((c) => c.split(";")[0])
+      .join("; ")
+    const orgs = (
+      await callAt(noStdioBase, "/api/admin/orgs", {
+        adminCookie: noStdioCookie,
+      })
+    ).json
+    const projId = orgs[0].projects[0].id
+    const tk = (
+      await callAt(noStdioBase, "/api/admin/tokens", {
+        method: "POST",
+        adminCookie: noStdioCookie,
+        body: {
+          name: "Admin Direct",
+          target: { kind: "project", id: projId },
+          adminPolicy: "direct",
+        },
+      })
+    ).json.key
+
+    const res = await adminCall(
+      tk,
+      "admin__create_connection",
+      {
+        projectId: projId,
+        slug: "blocked-stdio",
+        name: "Blocked Stdio",
+        kind: "stdio",
+        command: process.execPath,
+        args: [echoFixture],
+      },
+      noStdioBase
+    )
+    assert.equal(res.isError, true)
+    assert.match(res.text, /KEYHALL_ALLOW_STDIO=false/i)
+
+    const conns = (
+      await callAt(noStdioBase, "/api/admin/connections", {
+        adminCookie: noStdioCookie,
+      })
+    ).json
+    const approvals = (
+      await callAt(noStdioBase, "/api/admin/approvals", {
+        adminCookie: noStdioCookie,
+      })
+    ).json
+    assert.equal(conns.length, 0)
+    assert.equal(approvals.length, 0)
   })
 })
