@@ -32,6 +32,7 @@ import { Approvals } from "./approvals"
 import { Connections } from "./connections"
 import { Scopes } from "./scopes"
 import { Secrets } from "./secrets"
+import { Settings } from "./settings"
 import { Skills } from "./skills"
 import { Team } from "./team"
 import { Tokens } from "./tokens"
@@ -62,6 +63,7 @@ const pages: Page[] = [
   "team",
   "approvals",
   "activity",
+  "settings",
 ]
 
 function savedView(orgs: Org[]): View | null {
@@ -482,6 +484,7 @@ export function Dashboard({
               reload={reload}
             />
           )}
+          {page === "settings" && <Settings />}
         </main>
       </div>
 

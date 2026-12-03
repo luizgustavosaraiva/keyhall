@@ -11,7 +11,7 @@ import {
   toolMode,
 } from "../access.js"
 import { toolArgPolicy } from "../arg-policies.js"
-import { auth } from "../auth.js"
+import { auth, googleLogin } from "../auth.js"
 import { catalogIcon, publicCatalog } from "../catalog.js"
 import { decrypt, encrypt } from "../crypto.js"
 import { db } from "../db/index.js"
@@ -29,6 +29,7 @@ import {
   secret,
   skill,
 } from "../db/schema.js"
+import { sendEmail } from "../email.js"
 import type { StoredClientInfo } from "../mcp/oauth-provider.js"
 import { stdioAllowed } from "../mcp/stdio.js"
 import { plugins } from "../native/index.js"
@@ -77,6 +78,12 @@ import {
   skillsOutOfReach,
   updateScopeConnections,
 } from "../services/scopes.js"
+import {
+  memberPolicy,
+  publicEmailSetting,
+  writeEmailConfig,
+  writeMemberPolicy,
+} from "../settings.js"
 import { type AdminEnv, requireAdmin } from "./middleware.js"
 
 export { slug }
@@ -158,7 +165,73 @@ export const admin = new Hono<AdminEnv>()
   .use(requireAdmin)
 
   // What this instance allows; the panel hides what's disabled.
-  .get("/settings", (c) => c.json({ stdio: stdioAllowed }))
+  .get("/settings", (c) =>
+    c.json({
+      stdio: stdioAllowed,
+      email: publicEmailSetting(),
+      memberPolicy: memberPolicy(),
+      env: {
+        betterAuthUrl: process.env.BETTER_AUTH_URL ?? "http://localhost:8787",
+        googleConfigured: googleLogin,
+      },
+    })
+  )
+  .put("/settings/email", async (c) => {
+    const input = z
+      .discriminatedUnion("provider", [
+        z.object({
+          provider: z.literal("none"),
+          from: z.string().trim().max(200).optional(),
+        }),
+        z.object({
+          provider: z.literal("resend"),
+          from: z.string().trim().min(1).max(200),
+          apiKey: z.string().trim().max(500).optional(),
+        }),
+        z.object({
+          provider: z.literal("smtp"),
+          from: z.string().trim().min(1).max(200),
+          host: z.string().trim().min(1).max(255),
+          port: z.number().int().min(1).max(65535),
+          secure: z.boolean().default(false),
+          user: z.string().trim().max(200).optional(),
+          pass: z.string().max(500).optional(),
+        }),
+      ])
+      .safeParse(await c.req.json())
+    if (!input.success)
+      return c.json({ error: z.prettifyError(input.error) }, 400)
+    writeEmailConfig(input.data)
+    return c.json(publicEmailSetting())
+  })
+  .post("/settings/email/test", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as { to?: unknown }
+    const to =
+      typeof body.to === "string" && body.to.trim()
+        ? body.to.trim()
+        : c.get("session").user.email
+    if (!z.email().safeParse(to).success)
+      return c.json({ error: "invalid recipient email" }, 400)
+    try {
+      await sendEmail({
+        to,
+        subject: "KeyHall test email",
+        text: "Your KeyHall email delivery settings are working.",
+      })
+      return c.json({ ok: true, to })
+    } catch (err) {
+      return c.json({ error: (err as Error).message }, 502)
+    }
+  })
+  .put("/settings/member-policy", async (c) => {
+    const input = z
+      .object({ allowManualTokens: z.boolean() })
+      .safeParse(await c.req.json())
+    if (!input.success)
+      return c.json({ error: z.prettifyError(input.error) }, 400)
+    writeMemberPolicy(input.data)
+    return c.json(memberPolicy())
+  })
   // One-click connections, and the fields and features of native plugins.
   .get("/catalog", (c) => c.json(publicCatalog(stdioAllowed)))
   .get("/catalog/:slug/icon", async (c) => {

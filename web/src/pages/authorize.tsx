@@ -59,6 +59,7 @@ export function Authorize({ member = false }: { member?: boolean }) {
   const [level, setLevel] = useState<Level>("scope")
   const [mode, setMode] = useState<Mode>("code")
   const [adminPolicy, setAdminPolicy] = useState<AdminPolicy>("provisioner")
+  const [customizeMember, setCustomizeMember] = useState(false)
   const [pending, setPending] = useState(false)
 
   useEffect(() => {
@@ -176,127 +177,175 @@ export function Authorize({ member = false }: { member?: boolean }) {
                 />
               </Field>
             )}
-            <Field>
-              <FieldLabel>{t("tokens.access")}</FieldLabel>
-              <Segmented
-                aria-label={t("tokens.access")}
-                value={level}
-                onChange={setLevel}
-                options={
-                  member
-                    ? [
-                        { value: "member", label: t("tokens.levelMember") },
-                        { value: "scope", label: t("tokens.levelScope") },
-                      ]
-                    : client.admin
-                      ? [
-                          { value: "project", label: t("tokens.levelProject") },
-                          { value: "org", label: t("tokens.levelOrg") },
-                        ]
-                      : [
-                          { value: "scope", label: t("tokens.levelScope") },
-                          { value: "project", label: t("tokens.levelProject") },
-                          { value: "org", label: t("tokens.levelOrg") },
-                        ]
-                }
-              />
-              <FieldDescription>
-                {
-                  {
-                    member: t("tokens.levelMemberHint"),
-                    scope: t("tokens.levelScopeHint"),
-                    project: t("tokens.levelProjectHint"),
-                    org: t("tokens.levelOrgHint", { name: org?.name ?? "" }),
-                  }[level]
-                }
-              </FieldDescription>
-            </Field>
-            {!client.admin && (level === "project" || level === "org") && (
-              <p className="bg-warning/12 dark:text-warning flex gap-2 rounded-xl px-3 py-2 text-xs text-amber-800">
-                <ShieldAlertIcon className="size-4 shrink-0" />
-                {t("tokens.broadWarning")}
-              </p>
-            )}
-            {level === "project" && org && (
-              <Field>
-                <FieldLabel htmlFor="o-project">
-                  {t("project.label")}
-                </FieldLabel>
-                <Choice
-                  key={org.id}
-                  id="o-project"
-                  name="project"
-                  defaultValue={org.projects[0]?.id}
-                  options={org.projects.map((p) => ({
-                    value: p.id,
-                    label: p.name,
-                  }))}
-                />
-              </Field>
-            )}
-            {!client.admin && level === "scope" && (
-              <Field>
-                <FieldLabel htmlFor="o-scope">{t("tokens.scope")}</FieldLabel>
-                <Choice
-                  key={orgId}
-                  id="o-scope"
-                  name="scope"
-                  required
-                  defaultValue={orgScopes[0]?.id}
-                  options={orgScopes.map((s) => ({
-                    value: s.id,
-                    label: s.name,
-                  }))}
-                />
-                {orgScopes.length === 0 && (
-                  <FieldDescription>
-                    {t("tokens.createScopeFirst")}
-                  </FieldDescription>
+            {member && !customizeMember ? (
+              <div className="bg-muted/50 flex flex-col gap-2 rounded-xl border p-4 text-sm">
+                <p className="font-medium">
+                  {t("authorize.memberSummary", {
+                    org: org?.name ?? "",
+                  })}
+                </p>
+                {granted && (
+                  <div className="text-muted-foreground flex flex-wrap gap-1.5 text-xs">
+                    {granted.scopes.map((s) => (
+                      <span
+                        key={s.id}
+                        className="bg-background rounded-full border px-2.5 py-0.5"
+                      >
+                        {s.name}
+                      </span>
+                    ))}
+                    {granted.connections.length > 0 && (
+                      <span className="bg-background rounded-full border px-2.5 py-0.5">
+                        {t("team.connectionsCount", {
+                          n: granted.connections.length,
+                        })}
+                      </span>
+                    )}
+                  </div>
                 )}
-              </Field>
-            )}
-            {client.admin ? (
-              <Field>
-                <FieldLabel>{t("tokens.adminPolicy")}</FieldLabel>
-                <Segmented
-                  aria-label={t("tokens.adminPolicy")}
-                  value={adminPolicy}
-                  onChange={setAdminPolicy}
-                  options={[
-                    {
-                      value: "provisioner",
-                      label: t("tokens.adminPolicyProvisioner"),
-                    },
-                    {
-                      value: "direct",
-                      label: t("tokens.adminPolicyDirect"),
-                    },
-                  ]}
-                />
-                <FieldDescription>
-                  {adminPolicy === "direct"
-                    ? t("tokens.adminPolicyDirectHint")
-                    : t("tokens.adminPolicyProvisionerHint")}
-                </FieldDescription>
-              </Field>
+                <button
+                  type="button"
+                  className="text-muted-foreground hover:text-foreground self-start text-xs underline underline-offset-2"
+                  onClick={() => setCustomizeMember(true)}
+                >
+                  {t("authorize.customize")}
+                </button>
+              </div>
             ) : (
-              <Field>
-                <FieldLabel>{t("tokens.mode")}</FieldLabel>
-                <Segmented
-                  aria-label={t("tokens.mode")}
-                  value={mode}
-                  onChange={setMode}
-                  options={[
-                    { value: "code", label: t("tokens.modeCode") },
-                    { value: "tools", label: t("tokens.modeTools") },
-                  ]}
-                />
-                <FieldDescription>
-                  {mode === "code"
-                    ? t("tokens.modeCodeHint")
-                    : t("tokens.modeToolsHint")}
-                </FieldDescription>
-              </Field>
+              <>
+                <Field>
+                  <FieldLabel>{t("tokens.access")}</FieldLabel>
+                  <Segmented
+                    aria-label={t("tokens.access")}
+                    value={level}
+                    onChange={setLevel}
+                    options={
+                      member
+                        ? [
+                            { value: "member", label: t("tokens.levelMember") },
+                            { value: "scope", label: t("tokens.levelScope") },
+                          ]
+                        : client.admin
+                          ? [
+                              {
+                                value: "project",
+                                label: t("tokens.levelProject"),
+                              },
+                              { value: "org", label: t("tokens.levelOrg") },
+                            ]
+                          : [
+                              { value: "scope", label: t("tokens.levelScope") },
+                              {
+                                value: "project",
+                                label: t("tokens.levelProject"),
+                              },
+                              { value: "org", label: t("tokens.levelOrg") },
+                            ]
+                    }
+                  />
+                  <FieldDescription>
+                    {
+                      {
+                        member: t("tokens.levelMemberHint"),
+                        scope: t("tokens.levelScopeHint"),
+                        project: t("tokens.levelProjectHint"),
+                        org: t("tokens.levelOrgHint", {
+                          name: org?.name ?? "",
+                        }),
+                      }[level]
+                    }
+                  </FieldDescription>
+                </Field>
+                {!client.admin && (level === "project" || level === "org") && (
+                  <p className="bg-warning/12 dark:text-warning flex gap-2 rounded-xl px-3 py-2 text-xs text-amber-800">
+                    <ShieldAlertIcon className="size-4 shrink-0" />
+                    {t("tokens.broadWarning")}
+                  </p>
+                )}
+                {level === "project" && org && (
+                  <Field>
+                    <FieldLabel htmlFor="o-project">
+                      {t("project.label")}
+                    </FieldLabel>
+                    <Choice
+                      key={org.id}
+                      id="o-project"
+                      name="project"
+                      defaultValue={org.projects[0]?.id}
+                      options={org.projects.map((p) => ({
+                        value: p.id,
+                        label: p.name,
+                      }))}
+                    />
+                  </Field>
+                )}
+                {!client.admin && level === "scope" && (
+                  <Field>
+                    <FieldLabel htmlFor="o-scope">
+                      {t("tokens.scope")}
+                    </FieldLabel>
+                    <Choice
+                      key={orgId}
+                      id="o-scope"
+                      name="scope"
+                      required
+                      defaultValue={orgScopes[0]?.id}
+                      options={orgScopes.map((s) => ({
+                        value: s.id,
+                        label: s.name,
+                      }))}
+                    />
+                    {orgScopes.length === 0 && (
+                      <FieldDescription>
+                        {t("tokens.createScopeFirst")}
+                      </FieldDescription>
+                    )}
+                  </Field>
+                )}
+                {client.admin ? (
+                  <Field>
+                    <FieldLabel>{t("tokens.adminPolicy")}</FieldLabel>
+                    <Segmented
+                      aria-label={t("tokens.adminPolicy")}
+                      value={adminPolicy}
+                      onChange={setAdminPolicy}
+                      options={[
+                        {
+                          value: "provisioner",
+                          label: t("tokens.adminPolicyProvisioner"),
+                        },
+                        {
+                          value: "direct",
+                          label: t("tokens.adminPolicyDirect"),
+                        },
+                      ]}
+                    />
+                    <FieldDescription>
+                      {adminPolicy === "direct"
+                        ? t("tokens.adminPolicyDirectHint")
+                        : t("tokens.adminPolicyProvisionerHint")}
+                    </FieldDescription>
+                  </Field>
+                ) : (
+                  <Field>
+                    <FieldLabel>{t("tokens.mode")}</FieldLabel>
+                    <Segmented
+                      aria-label={t("tokens.mode")}
+                      value={mode}
+                      onChange={setMode}
+                      options={[
+                        { value: "code", label: t("tokens.modeCode") },
+                        { value: "tools", label: t("tokens.modeTools") },
+                      ]}
+                    />
+                    <FieldDescription>
+                      {mode === "code"
+                        ? t("tokens.modeCodeHint")
+                        : t("tokens.modeToolsHint")}
+                    </FieldDescription>
+                  </Field>
+                )}
+              </>
             )}
             {error && <FieldError>{error}</FieldError>}
             <div className="grid grid-cols-2 gap-3">

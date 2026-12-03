@@ -35,12 +35,14 @@ export function App() {
   const [invite, setInvite] = useState(pendingInvite)
   const [setupNeeded, setSetupNeeded] = useState<boolean>()
   const [google, setGoogle] = useState(false)
+  const [emailOtp, setEmailOtp] = useState(false)
   useEffect(() => {
     if (isPending || session || linking) return
     fetch("/api/setup")
       .then((r) => r.json())
-      .then((d: { needed: boolean; google?: boolean }) => {
+      .then((d: { needed: boolean; google?: boolean; emailOtp?: boolean }) => {
         setGoogle(!!d.google)
+        setEmailOtp(!!d.emailOtp)
         setSetupNeeded(d.needed)
       })
       .catch(() => setSetupNeeded(false))
@@ -88,7 +90,11 @@ export function App() {
       ) : setupNeeded === undefined ? null : setupNeeded ? (
         <Setup />
       ) : (
-        <Login google={google} />
+        <Login
+          google={google}
+          emailOtp={emailOtp}
+          onSignedIn={() => refetch()}
+        />
       )}
       <Toaster position="top-center" />
     </>

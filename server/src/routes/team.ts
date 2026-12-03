@@ -22,6 +22,8 @@ import {
   skill,
   user,
 } from "../db/schema.js"
+import { emailConfigured, sendInviteEmail } from "../email.js"
+import { memberPolicy } from "../settings.js"
 import { type AdminEnv, requireAdmin, requireUser } from "./middleware.js"
 
 // Team: the admin invites people to an organization by link and grants each one connections
@@ -216,7 +218,7 @@ export const adminTeam = new Hono<AdminEnv>()
       return c.json({ error: z.prettifyError(input.error) }, 400)
     const email = input.data.email.trim().toLowerCase()
     const [org] = await db
-      .select({ id: organization.id })
+      .select({ id: organization.id, name: organization.name })
       .from(organization)
       .where(eq(organization.id, input.data.orgId))
     if (!org) return c.json({ error: "organization not found" }, 404)
@@ -266,7 +268,111 @@ export const adminTeam = new Hono<AdminEnv>()
           .run()
     })
     // The plain link exists only in this response.
-    return c.json({ id, link }, 201)
+    let emailSent = false
+    let emailError: string | undefined
+    if (emailConfigured()) {
+      try {
+        await sendInviteEmail(email, org.name, link, `${panelUrl()}/mcp`)
+        emailSent = true
+      } catch (err) {
+        emailError = (err as Error).message
+      }
+    }
+    return c.json(
+      { id, link, emailSent, ...(emailError ? { emailError } : {}) },
+      201
+    )
+  })
+  .get("/tokens", async (c) => {
+    const orgId = c.req.query("orgId")
+    const members = orgId
+      ? await db.select().from(member).where(eq(member.orgId, orgId))
+      : await db.select().from(member)
+    const userIds = [
+      ...new Set(
+        members.map((m) => m.userId).filter((x): x is string => x !== null)
+      ),
+    ]
+    if (!userIds.length) return c.json([])
+    const [users, keys, scopes] = await Promise.all([
+      db
+        .select({ id: user.id, email: user.email, name: user.name })
+        .from(user)
+        .where(inArray(user.id, userIds)),
+      db.select().from(apikey).where(inArray(apikey.referenceId, userIds)),
+      db
+        .select({ id: scope.id, name: scope.name, orgId: scope.orgId })
+        .from(scope),
+    ])
+    const userById = new Map(users.map((u) => [u.id, u]))
+    const scopeById = new Map(scopes.map((s) => [s.id, s]))
+    const memberIds = new Set(members.map((m) => m.id))
+    const orgScopeIds = new Set(
+      scopes.filter((s) => !orgId || s.orgId === orgId).map((s) => s.id)
+    )
+    const rows = []
+    for (const k of keys) {
+      let perms: Record<string, string[]> = {}
+      try {
+        perms = k.permissions
+          ? (JSON.parse(k.permissions) as Record<string, string[]>)
+          : {}
+      } catch {}
+      let meta: Record<string, unknown> | null = null
+      try {
+        const parsed = k.metadata ? JSON.parse(k.metadata) : null
+        meta =
+          typeof parsed === "string"
+            ? (JSON.parse(parsed) as Record<string, unknown>)
+            : (parsed as Record<string, unknown> | null)
+      } catch {}
+      const target = perms.member?.[0]
+        ? { kind: "member" as const, id: perms.member[0] }
+        : perms.scope?.[0]
+          ? { kind: "scope" as const, id: perms.scope[0] }
+          : null
+      if (!target) continue
+      if (orgId) {
+        if (target.kind === "member" && !memberIds.has(target.id)) continue
+        if (target.kind === "scope" && !orgScopeIds.has(target.id)) continue
+      }
+      const owner = userById.get(k.referenceId)
+      rows.push({
+        id: k.id,
+        name: k.name,
+        start: k.start,
+        ownerEmail: owner?.email ?? "",
+        ownerName: owner?.name ?? null,
+        target,
+        targetName:
+          target.kind === "scope"
+            ? (scopeById.get(target.id)?.name ?? target.id)
+            : null,
+        mode: toolMode(meta),
+        audience: tokenAudience(meta),
+        oauth: meta?.oauth === true,
+        lastRequest: k.lastRequest,
+        expiresAt: k.expiresAt,
+        createdAt: k.createdAt,
+      })
+    }
+    return c.json(rows)
+  })
+  .delete("/tokens/:tokenId", async (c) => {
+    const tokenId = c.req.param("tokenId")
+    const [existing] = await db
+      .select({ id: apikey.id, referenceId: apikey.referenceId })
+      .from(apikey)
+      .where(eq(apikey.id, tokenId))
+    if (!existing) return c.json({ error: "token not found" }, 404)
+    const [owner] = await db
+      .select({ role: user.role })
+      .from(user)
+      .where(eq(user.id, existing.referenceId))
+    if (owner?.role === "admin")
+      return c.json({ error: "use /api/admin/tokens for admin tokens" }, 403)
+    await db.delete(apikey).where(eq(apikey.id, tokenId))
+    return c.body(null, 204)
   })
   .post("/:id/link", async (c) => {
     const [m] = await db
@@ -277,7 +383,30 @@ export const adminTeam = new Hono<AdminEnv>()
     if (m.userId) return c.json({ error: "already joined" }, 409)
     const { code: _, link, ...invite } = newInvite()
     await db.update(member).set(invite).where(eq(member.id, m.id))
-    return c.json({ link })
+    let emailSent = false
+    let emailError: string | undefined
+    if (emailConfigured()) {
+      const [org] = await db
+        .select({ name: organization.name })
+        .from(organization)
+        .where(eq(organization.id, m.orgId))
+      try {
+        await sendInviteEmail(
+          m.email,
+          org?.name ?? "KeyHall",
+          link,
+          `${panelUrl()}/mcp`
+        )
+        emailSent = true
+      } catch (err) {
+        emailError = (err as Error).message
+      }
+    }
+    return c.json({
+      link,
+      emailSent,
+      ...(emailError ? { emailError } : {}),
+    })
   })
   .put("/:id/grants", async (c) => {
     const input = grantsInput.safeParse(await c.req.json())
@@ -543,6 +672,7 @@ export const me = new Hono<AdminEnv>()
       }))
     )
   })
+  .get("/settings", (c) => c.json(memberPolicy()))
   .get("/tokens", async (c) => {
     const result = await auth.api.listApiKeys({ headers: c.req.raw.headers })
     const keys = Array.isArray(result) ? result : result.apiKeys
@@ -568,6 +698,15 @@ export const me = new Hono<AdminEnv>()
     )
   })
   .post("/tokens", async (c) => {
+    if (!memberPolicy().allowManualTokens) {
+      return c.json(
+        {
+          error:
+            "manual token creation is disabled by the administrator; connect via OAuth",
+        },
+        403
+      )
+    }
     const input = tokenInput.safeParse(await c.req.json())
     if (!input.success)
       return c.json({ error: z.prettifyError(input.error) }, 400)

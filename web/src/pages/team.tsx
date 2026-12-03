@@ -1,5 +1,6 @@
 import {
   FolderIcon,
+  KeyRoundIcon,
   LinkIcon,
   MoreHorizontalIcon,
   SlidersHorizontalIcon,
@@ -7,7 +8,7 @@ import {
   UserPlusIcon,
   UsersIcon,
 } from "lucide-react"
-import { type FormEvent, useState } from "react"
+import { type FormEvent, useCallback, useEffect, useState } from "react"
 import { toast } from "sonner"
 import { AccessPicker, type AccessValue } from "@/components/access-picker"
 import { useConfirm } from "@/components/confirm"
@@ -37,6 +38,7 @@ import {
   api,
   type Connection,
   type Member,
+  type MemberToken,
   type Scope,
   type Secret,
   type Skill,
@@ -87,6 +89,7 @@ export function Team({
   const [editing, setEditing] = useState<Member>()
   const [grants, setGrants] = useState<Grants>()
   const [pending, setPending] = useState(false)
+  const [memberTokens, setMemberTokens] = useState<MemberToken[]>([])
   const projectName = (id: string) =>
     org.projects.find((p) => p.id === id)?.name
 
@@ -95,18 +98,48 @@ export function Team({
     setInviting(true)
   }
 
+  const loadTokens = useCallback(() => {
+    api<MemberToken[]>(`/members/tokens?orgId=${encodeURIComponent(org.id)}`)
+      .then(setMemberTokens)
+      .catch(() => {})
+  }, [org.id])
+  useEffect(loadTokens, [loadTokens])
+
+  async function revokeMemberToken(tk: MemberToken) {
+    const ok = await confirm({
+      title: t("tokens.revokeTitle", { name: tk.name ?? tk.id }),
+      description: t("team.revokeTokenDescription", { email: tk.ownerEmail }),
+      confirm: t("tokens.revoke"),
+      destructive: true,
+    })
+    if (!ok) return
+    try {
+      await api(`/members/tokens/${tk.id}`, { method: "DELETE" })
+      toast.success(t("tokens.revoke"))
+      loadTokens()
+    } catch (err) {
+      toast.error((err as Error).message)
+    }
+  }
+
   async function invite(e: FormEvent<HTMLFormElement>) {
     e.preventDefault()
     const email = String(new FormData(e.currentTarget).get("email"))
     setPending(true)
     try {
-      const { link: url } = await api<{ id: string; link: string }>(
-        "/members",
-        { body: { orgId: org.id, email, projectIds: inviteProjectIds } }
-      )
+      const res = await api<{
+        id: string
+        link: string
+        emailSent?: boolean
+        emailError?: string
+      }>("/members", {
+        body: { orgId: org.id, email, projectIds: inviteProjectIds },
+      })
       setInviting(false)
       setInviteProjectIds([])
-      setLink({ url })
+      setLink({ url: res.link })
+      if (res.emailSent) toast.success(t("team.inviteEmailSent", { email }))
+      else if (res.emailError) toast.error(res.emailError)
       reload()
     } catch (err) {
       toast.error((err as Error).message)
@@ -117,11 +150,15 @@ export function Team({
 
   async function newLink(m: Member) {
     try {
-      const { link: url } = await api<{ link: string }>(
-        `/members/${m.id}/link`,
-        { method: "POST" }
-      )
-      setLink({ member: m, url })
+      const res = await api<{
+        link: string
+        emailSent?: boolean
+        emailError?: string
+      }>(`/members/${m.id}/link`, { method: "POST" })
+      setLink({ member: m, url: res.link })
+      if (res.emailSent)
+        toast.success(t("team.inviteEmailSent", { email: m.email }))
+      else if (res.emailError) toast.error(res.emailError)
       reload()
     } catch (err) {
       toast.error((err as Error).message)
@@ -310,6 +347,58 @@ export function Team({
             </li>
           ))}
         </ul>
+      )}
+
+      {/* Centralized view of member OAuth & manual tokens for admin governance. */}
+      {memberTokens.length > 0 && (
+        <section className="flex flex-col gap-3">
+          <div>
+            <h2 className="text-muted-foreground flex items-center gap-2 text-sm font-medium">
+              <KeyRoundIcon className="size-4" />
+              {t("team.tokensTitle")}
+            </h2>
+            <p className="text-muted-foreground text-xs">
+              {t("team.tokensDescription")}
+            </p>
+          </div>
+          <ul className="surface divide-y overflow-hidden">
+            {memberTokens.map((tk) => (
+              <li
+                key={tk.id}
+                className="flex flex-wrap items-center gap-3 px-5 py-3.5 sm:flex-nowrap"
+              >
+                <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="truncate text-sm font-medium">
+                      {tk.name ?? tk.start}
+                    </span>
+                    <StatusPill
+                      tone={tk.oauth ? "success" : "neutral"}
+                      dot={false}
+                    >
+                      {tk.oauth ? "OAuth" : t("team.manualToken")}
+                    </StatusPill>
+                  </div>
+                  <span className="text-muted-foreground truncate text-xs">
+                    {tk.ownerEmail}
+                    {tk.targetName ? ` · ${tk.targetName}` : ""}
+                    {tk.lastRequest
+                      ? ` · ${t("tokens.lastUsed", { date: date(tk.lastRequest) })}`
+                      : ""}
+                  </span>
+                </div>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => revokeMemberToken(tk)}
+                >
+                  <Trash2Icon />
+                  {t("tokens.revoke")}
+                </Button>
+              </li>
+            ))}
+          </ul>
+        </section>
       )}
 
       {/* Invite: an e-mail, then the link to send. */}

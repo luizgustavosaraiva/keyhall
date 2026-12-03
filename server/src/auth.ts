@@ -5,6 +5,7 @@ import { admin } from "better-auth/plugins/admin"
 import { loadSecretEnv } from "./crypto.js"
 import { db } from "./db/index.js"
 import { deviceLink } from "./device-link.js"
+import { emailOtp } from "./email-otp.js"
 
 // Cached once at boot (supporting BETTER_AUTH_SECRET_FILE) and removed from process.env.
 export const authSecret = loadSecretEnv("BETTER_AUTH_SECRET") ?? ""
@@ -47,5 +48,6 @@ export const auth = betterAuth({
       rateLimit: { enabled: true, timeWindow: 60_000, maxRequests: 600 },
     }),
     deviceLink(),
+    emailOtp(),
   ],
 })

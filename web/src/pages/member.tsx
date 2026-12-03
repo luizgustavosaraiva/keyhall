@@ -49,6 +49,7 @@ export function MemberHome({
   const { t } = useI18n()
   const [reach, setReach] = useState<Reach[]>()
   const [tokens, setTokens] = useState<Token[]>([])
+  const [allowManualTokens, setAllowManualTokens] = useState(true)
   const [orgId, setOrgIdState] = useState<string | null>(() => {
     try {
       return localStorage.getItem(ORG_KEY)
@@ -62,10 +63,17 @@ export function MemberHome({
   const [devices, setDevices] = useState(false)
 
   const reload = useCallback(() => {
-    Promise.all([meApi<Reach[]>("/reach"), meApi<Token[]>("/tokens")])
-      .then(([r, tk]) => {
+    Promise.all([
+      meApi<Reach[]>("/reach"),
+      meApi<Token[]>("/tokens"),
+      meApi<{ allowManualTokens: boolean }>("/settings").catch(() => ({
+        allowManualTokens: true,
+      })),
+    ])
+      .then(([r, tk, settings]) => {
         setReach(r)
         setTokens(tk)
+        setAllowManualTokens(settings.allowManualTokens)
       })
       .catch((err: Error) => toast.error(err.message))
   }, [])
@@ -213,7 +221,11 @@ export function MemberHome({
             <Access reach={current} />
           ) : (
             <Tokens
-              member={{ id: current.memberId, scopes: current.scopes }}
+              member={{
+                id: current.memberId,
+                scopes: current.scopes,
+                allowManualTokens,
+              }}
               tokens={orgTokens}
               scopes={[]}
               reload={reload}

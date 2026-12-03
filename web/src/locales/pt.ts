@@ -856,4 +856,64 @@ export const pt: Record<keyof typeof en, string> = {
     "Crie um incoming webhook para o canal (api.slack.com/messaging/webhooks) e cole a URL.",
   "notify.help.webhook":
     "O keyhall faz POST de um JSON (evento approval.requested) nesta URL. Com um segredo, o corpo é assinado com HMAC-SHA256 no header X-Keyhall-Signature.",
+  "nav.settings": "Configurações",
+  "settings.title": "Configurações",
+  "settings.description":
+    "Configure o envio de e-mails e as políticas de acesso de membros da instância.",
+  "settings.emailTitle": "Envio de e-mail",
+  "settings.emailDescription":
+    "Usado para convites de membros e códigos de login sem senha. As credenciais são criptografadas com AES-256-GCM.",
+  "settings.emailOff": "Desativado",
+  "settings.emailProvider": "Provedor",
+  "settings.emailFrom": "Remetente (From)",
+  "settings.resendApiKey": "Chave de API do Resend",
+  "settings.smtpHost": "Servidor SMTP",
+  "settings.smtpPort": "Porta",
+  "settings.smtpUser": "Usuário (opcional)",
+  "settings.smtpPass": "Senha (opcional)",
+  "settings.smtpSecure": "Usar TLS implícito (porta 465)",
+  "settings.secretSavedPlaceholder": "Salvo — deixe em branco para manter",
+  "settings.emailSaved": "Configurações de e-mail salvas",
+  "settings.emailTest": "Enviar e-mail de teste",
+  "settings.emailTesting": "Enviando…",
+  "settings.emailTestSent": "E-mail de teste enviado para {to}",
+  "settings.memberPolicyTitle": "Política de acesso de membros",
+  "settings.memberPolicyDescription":
+    "Controle como os membros convidados conectam seus clientes MCP.",
+  "settings.allowManualTokens": "Permitir que membros criem tokens manuais",
+  "settings.allowManualTokensHint":
+    "Quando desativado, membros conectam apenas via OAuth e não podem gerar chaves kh_ avulsas. Administradores sempre podem revogar qualquer token em Time.",
+  "settings.policySaved": "Política de membros atualizada",
+  "settings.envTitle": "Ambiente principal (somente leitura)",
+  "settings.envDescription":
+    "Configurações de infraestrutura e criptografia são gerenciadas exclusivamente por variáveis de ambiente ou arquivos *_FILE.",
+  "settings.envSecurityNote":
+    "Chaves mestras (KEYHALL_ENCRYPTION_KEY / BETTER_AUTH_SECRET) nunca são expostas nem editáveis pelo painel.",
+  "settings.enabled": "ativo",
+  "settings.disabled": "desativado",
+  "login.method": "Método de entrada",
+  "login.methodOtp": "Código por e-mail",
+  "login.methodPassword": "Senha",
+  "login.otpHint":
+    "Digite seu e-mail pré-autorizado para receber um código de 6 dígitos.",
+  "login.otpSend": "Enviar código",
+  "login.otpSending": "Enviando…",
+  "login.otpCode": "Código de 6 dígitos",
+  "login.otpSentTo":
+    "Se {email} estiver autorizado, enviamos um código válido por 10 minutos.",
+  "login.otpChangeEmail": "Usar outro e-mail",
+  "login.otpInvalid": "Código inválido ou expirado",
+  "authorize.memberSummary":
+    "Este cliente terá acesso às suas ferramentas de {org} conforme suas permissões.",
+  "authorize.customize": "Personalizar acesso",
+  "team.connectionsCount": "{n} conexões",
+  "team.inviteEmailSent": "E-mail de convite enviado para {email}",
+  "team.tokensTitle": "Apps conectados e tokens de membros",
+  "team.tokensDescription":
+    "Conexões OAuth ativas e tokens manuais pertencentes aos membros desta organização.",
+  "team.manualToken": "Manual",
+  "team.revokeTokenDescription":
+    "Isso desconecta imediatamente o cliente de {email}. Será necessário reautorizar para reconectar.",
+  "tokens.oauthOnlyHint":
+    "A criação de tokens manuais foi desativada pelo administrador. Conecte seu cliente MCP diretamente usando a URL acima via OAuth.",
 }

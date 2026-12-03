@@ -847,4 +847,64 @@ export const en = {
     "Create an incoming webhook for the channel (api.slack.com/messaging/webhooks) and paste its URL.",
   "notify.help.webhook":
     "keyhall POSTs JSON (event approval.requested) to this URL. With a secret, the body is signed with HMAC-SHA256 in the X-Keyhall-Signature header.",
+  "nav.settings": "Settings",
+  "settings.title": "Settings",
+  "settings.description":
+    "Configure outgoing email delivery and organization-wide member policies.",
+  "settings.emailTitle": "Email delivery",
+  "settings.emailDescription":
+    "Used for member invitations and passwordless email sign-in codes. Credentials are encrypted with AES-256-GCM.",
+  "settings.emailOff": "Disabled",
+  "settings.emailProvider": "Provider",
+  "settings.emailFrom": "From address",
+  "settings.resendApiKey": "Resend API key",
+  "settings.smtpHost": "SMTP host",
+  "settings.smtpPort": "Port",
+  "settings.smtpUser": "Username (optional)",
+  "settings.smtpPass": "Password (optional)",
+  "settings.smtpSecure": "Use implicit TLS (port 465)",
+  "settings.secretSavedPlaceholder": "Saved — leave blank to keep current",
+  "settings.emailSaved": "Email settings saved",
+  "settings.emailTest": "Send test email",
+  "settings.emailTesting": "Sending…",
+  "settings.emailTestSent": "Test email sent to {to}",
+  "settings.memberPolicyTitle": "Member access policy",
+  "settings.memberPolicyDescription":
+    "Control how invited team members connect their MCP clients.",
+  "settings.allowManualTokens": "Allow members to create manual tokens",
+  "settings.allowManualTokensHint":
+    "When disabled, members connect via OAuth only and cannot generate standalone kh_ keys. Admins can always revoke any member token from Team.",
+  "settings.policySaved": "Member policy updated",
+  "settings.envTitle": "Core environment (read-only)",
+  "settings.envDescription":
+    "Infrastructure and cryptographic settings are managed exclusively through environment variables or *_FILE secrets.",
+  "settings.envSecurityNote":
+    "Master encryption keys (KEYHALL_ENCRYPTION_KEY / BETTER_AUTH_SECRET) are never exposed or editable from the panel.",
+  "settings.enabled": "enabled",
+  "settings.disabled": "disabled",
+  "login.method": "Sign-in method",
+  "login.methodOtp": "Email code",
+  "login.methodPassword": "Password",
+  "login.otpHint":
+    "Enter your pre-authorized email address to receive a 6-digit sign-in code.",
+  "login.otpSend": "Send sign-in code",
+  "login.otpSending": "Sending…",
+  "login.otpCode": "6-digit code",
+  "login.otpSentTo":
+    "If {email} is authorized, we sent a code valid for 10 minutes.",
+  "login.otpChangeEmail": "Use another email",
+  "login.otpInvalid": "Invalid or expired code",
+  "authorize.memberSummary":
+    "This client will access your {org} tools according to your assigned permissions.",
+  "authorize.customize": "Customize access",
+  "team.connectionsCount": "{n} connections",
+  "team.inviteEmailSent": "Invitation email sent to {email}",
+  "team.tokensTitle": "Connected member apps & tokens",
+  "team.tokensDescription":
+    "Active OAuth connections and manual tokens owned by members of this organization.",
+  "team.manualToken": "Manual",
+  "team.revokeTokenDescription":
+    "This immediately disconnects {email}'s client. They will need to re-authorize to reconnect.",
+  "tokens.oauthOnlyHint":
+    "Manual token creation is disabled by your administrator. Connect your MCP client directly using the endpoint URL above via OAuth.",
 } as const
