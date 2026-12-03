@@ -63,7 +63,11 @@ function findRef(projectId: string, ref: { project?: string; name: string }) {
 }
 
 // Replaces each {{secret:…}} with its value. A reference without a matching secret is an error.
-export function resolveRefs(text: string, projectId: string) {
+export function resolveRefs(
+  text: string,
+  projectId: string,
+  render = (value: string) => value
+) {
   return text.replace(
     REF,
     (_, projectSlug: string | undefined, name: string) => {
@@ -72,7 +76,7 @@ export function resolveRefs(text: string, projectId: string) {
         throw new Error(
           `secret ${projectSlug ? `${projectSlug}/` : ""}${name} not found`
         )
-      return currentValue(s)
+      return render(currentValue(s))
     }
   )
 }

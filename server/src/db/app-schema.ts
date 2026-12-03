@@ -8,6 +8,7 @@ import {
   uniqueIndex,
 } from "drizzle-orm/sqlite-core"
 import type { ApprovalRule } from "../approval-rules.js"
+import type { ScriptTool } from "../scripts-tools/schema.js"
 import { user } from "./auth-schema.js"
 
 const timestamps = {
@@ -53,7 +54,7 @@ export const connection = sqliteTable(
     projectId: text("project_id").references(() => project.id),
     slug: text("slug").notNull(),
     name: text("name").notNull(),
-    kind: text("kind", { enum: ["mcp", "api", "stdio", "native"] })
+    kind: text("kind", { enum: ["mcp", "api", "stdio", "native", "script"] })
       .default("mcp")
       .notNull(),
     // mcp: server endpoint. api: base URL, prepended to the spec's paths.
@@ -90,6 +91,7 @@ export const connection = sqliteTable(
       native?: string
       features?: string[]
     }>(),
+    activeScriptVersion: text("active_script_version"),
     // Legacy rules, used until the connection has been saved with conditional rules.
     approvalTools: text("approval_tools", { mode: "json" }).$type<
       string[] | null
@@ -335,14 +337,20 @@ export const memberSkill = sqliteTable(
   (t) => [primaryKey({ columns: [t.memberId, t.skillId] })]
 )
 
-// A call to a tool that needs approval. The agent's call waits a little for the decision; an
-// approval then holds for that exact call (same token, tool and arguments) until it expires,
-// and is used once. callKey = SHA-256 of token, connection, tool and arguments.
+// A call to a tool or Admin MCP action that needs approval. The agent's call waits a little
+// for the decision; an approval then holds for that exact call until it expires, and is used
+// once. callKey = SHA-256 of token, target, tool/action and canonical arguments.
 export const toolApproval = sqliteTable("tool_approval", {
   id: text("id").primaryKey(),
-  connectionId: text("connection_id")
-    .notNull()
-    .references(() => connection.id, { onDelete: "cascade" }),
+  kind: text("kind", { enum: ["tool", "admin_action"] })
+    .default("tool")
+    .notNull(),
+  connectionId: text("connection_id").references(() => connection.id, {
+    onDelete: "cascade",
+  }),
+  targetProjectId: text("target_project_id").references(() => project.id, {
+    onDelete: "cascade",
+  }),
   tool: text("tool").notNull(),
   // The name the agent called (with the connection prefix).
   exposedName: text("exposed_name").notNull(),
@@ -417,4 +425,51 @@ export const toolCall = sqliteTable(
     index("tool_call_token_created_idx").on(t.tokenId, t.createdAt),
     index("tool_call_created_idx").on(t.createdAt, t.id),
   ]
+)
+
+export const mcpTask = sqliteTable(
+  "mcp_task",
+  {
+    id: text("id").primaryKey(),
+    tokenId: text("token_id").notNull(),
+    orgId: text("org_id").notNull(),
+    connectionId: text("connection_id").references(() => connection.id, {
+      onDelete: "set null",
+    }),
+    tool: text("tool").notNull(),
+    status: text("status", {
+      enum: ["working", "input_required", "completed", "failed", "cancelled"],
+    }).notNull(),
+    approvalId: text("approval_id").references(() => toolApproval.id, {
+      onDelete: "set null",
+    }),
+    resultEnc: text("result_enc"),
+    error: text("error"),
+    ttlMs: integer("ttl_ms").notNull(),
+    expiresAt: integer("expires_at", { mode: "timestamp_ms" }).notNull(),
+    ...timestamps,
+  },
+  (t) => [
+    index("mcp_task_token_created_idx").on(t.tokenId, t.createdAt, t.id),
+    index("mcp_task_expires_idx").on(t.expiresAt),
+  ]
+)
+
+// Published tool definitions and credentials are immutable; the connection selects one version.
+export const scriptVersion = sqliteTable(
+  "script_version",
+  {
+    connectionId: text("connection_id")
+      .notNull()
+      .references(() => connection.id, { onDelete: "cascade" }),
+    version: text("version").notNull(),
+    seq: integer("seq").notNull(),
+    tools: text("tools", { mode: "json" }).$type<ScriptTool[]>().notNull(),
+    allowedHosts: text("allowed_hosts", { mode: "json" })
+      .$type<string[]>()
+      .notNull(),
+    secretEnc: text("secret_enc").notNull(),
+    createdAt: timestamps.createdAt,
+  },
+  (t) => [primaryKey({ columns: [t.connectionId, t.version] })]
 )

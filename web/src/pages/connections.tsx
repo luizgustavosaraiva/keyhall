@@ -2,6 +2,7 @@ import {
   ArrowLeftIcon,
   ArrowRightLeftIcon,
   ChevronDownIcon,
+  CodeIcon,
   ExternalLinkIcon,
   FileJsonIcon,
   GlobeIcon,
@@ -32,8 +33,10 @@ import { BrandIcon } from "@/components/brand-icon"
 import { Choice } from "@/components/choice"
 import { useConfirm } from "@/components/confirm"
 import { CopyButton } from "@/components/copy-button"
+import { CredentialsHandoffDialog } from "@/components/credentials-handoff-dialog"
 import { NameDialog, type NameRequest } from "@/components/name-dialog"
 import { EmptyState, PageHeader } from "@/components/page-header"
+import { ScriptFields, scriptBody } from "@/components/script-fields"
 import { SecretInput } from "@/components/secret-input"
 import { Segmented } from "@/components/segmented"
 import { SlugField } from "@/components/slug-field"
@@ -72,6 +75,7 @@ import {
   type NativeSpec,
   type Project,
   type Scope,
+  type ScriptHistory,
   type Secret,
   type Text,
   type Tool,
@@ -91,6 +95,11 @@ import { slugify } from "@/lib/slug"
 import { cn } from "@/lib/utils"
 
 type Kind = Connection["kind"]
+
+function readSetupIdFromHash() {
+  const query = window.location.hash.split("?")[1]
+  return query ? new URLSearchParams(query).get("setup") : null
+}
 
 // What key fields need to offer vault secrets.
 type Vault = { projectId: string; projects: Project[]; secrets: Secret[] }
@@ -1333,6 +1342,24 @@ export function Connections({
   const [ruling, setRuling] = useState<Connection>()
   const [kind, setKind] = useState<Kind>("mcp")
   const [editing, setEditing] = useState<Connection>()
+  const [script, setScript] = useState<ScriptHistory>()
+  const [scriptError, setScriptError] = useState<string>()
+  const scriptId = editing?.kind === "script" ? editing.id : undefined
+  useEffect(() => {
+    if (!scriptId) return
+    let live = true
+    api<ScriptHistory>(`/connections/${scriptId}/script-versions`).then(
+      (history) => {
+        if (live) setScript(history)
+      },
+      (error: Error) => {
+        if (live) setScriptError(error.message)
+      }
+    )
+    return () => {
+      live = false
+    }
+  }, [scriptId])
   const [stdio, setStdio] = useState<StdioConfig>()
   // Remote server pasted in the Local tab: fills the remote MCP form.
   const [draft, setDraft] = useState<RemoteConfig>()
@@ -1349,6 +1376,23 @@ export function Connections({
     error?: string
   }>()
 
+  // Out-of-band credentials handoff: /#connections?setup=<connectionId>
+  const [setupId, setSetupId] = useState<string | null>(readSetupIdFromHash)
+  useEffect(() => {
+    const onHash = () => setSetupId(readSetupIdFromHash())
+    window.addEventListener("hashchange", onHash)
+    return () => window.removeEventListener("hashchange", onHash)
+  }, [])
+  const setupConnection = setupId
+    ? allConnections.find((c) => c.id === setupId)
+    : undefined
+  function closeSetup() {
+    setSetupId(null)
+    if (window.location.hash.includes("?setup=")) {
+      window.history.replaceState(null, "", "#connections")
+    }
+  }
+
   const vaultFor = (pid: string): Vault => ({
     projectId: pid,
     projects,
@@ -1360,12 +1404,14 @@ export function Connections({
     api: t("kind.api"),
     stdio: t("kind.stdio"),
     native: t("kind.native"),
+    script: t("kind.script"),
   }
   const kindDescription: Record<Kind, string> = {
     mcp: t("kind.mcpDescription"),
     api: t("kind.apiDescription"),
     stdio: t("kind.stdioDescription"),
     native: t("kind.nativeDescription"),
+    script: t("kind.scriptDescription"),
   }
   const statusLabel = {
     connected: t("status.connected"),
@@ -1458,6 +1504,7 @@ export function Connections({
                 ...(customOAuth ? { oauthClient: customOAuth } : {}),
               }),
               ...(kind === "api" && apiBody(form)),
+              ...(kind === "script" && scriptBody(form)),
               ...(kind === "stdio" && stdio && stdioBody(form, stdio)),
             },
       })
@@ -1515,23 +1562,25 @@ export function Connections({
       const updated = await api<Connection>(`/connections/${editing.id}`, {
         method: "PATCH",
         body:
-          editing.kind === "stdio"
-            ? stdio && stdioBody(form, stdio)
-            : editing.kind === "mcp"
-              ? mcpBody
-              : editing.kind === "native"
-                ? {
-                    fields: await nativeFieldsFrom(
-                      form,
-                      catalog.native[
-                        editing.native?.native ?? ""
-                      ] as NativeSpec,
-                      editing.projectId,
-                      secrets,
-                      t
-                    ),
-                  }
-                : apiBody(form),
+          editing.kind === "script"
+            ? { ...scriptBody(form), baseVersion: script?.activeVersion }
+            : editing.kind === "stdio"
+              ? stdio && stdioBody(form, stdio)
+              : editing.kind === "mcp"
+                ? mcpBody
+                : editing.kind === "native"
+                  ? {
+                      fields: await nativeFieldsFrom(
+                        form,
+                        catalog.native[
+                          editing.native?.native ?? ""
+                        ] as NativeSpec,
+                        editing.projectId,
+                        secrets,
+                        t
+                      ),
+                    }
+                  : apiBody(form),
       })
       if (updated.status === "error" && updated.lastError)
         toast.error(updated.lastError)
@@ -1620,12 +1669,36 @@ export function Connections({
           }
         : undefined
     )
+    setScript(undefined)
+    setScriptError(undefined)
     setEditing(conn)
+  }
+
+  async function activateVersion(conn: Connection, version: string) {
+    const ok = await confirm({
+      title: t("script.confirmActivate", { version }),
+      confirm: t("script.activate"),
+    })
+    if (!ok) return
+    setBusy("script-activate")
+    try {
+      await api(`/connections/${conn.id}/script-versions/${version}/activate`, {
+        method: "POST",
+      })
+      toast.success(t("script.activated", { version }))
+      setEditing(undefined)
+      reload()
+    } catch (error) {
+      toast.error((error as Error).message)
+    } finally {
+      setBusy(undefined)
+    }
   }
 
   const kinds: { value: Kind; label: string; icon: ReactNode }[] = [
     { value: "mcp", label: kindLabel.mcp, icon: <GlobeIcon /> },
     { value: "api", label: kindLabel.api, icon: <PlugIcon /> },
+    { value: "script", label: kindLabel.script, icon: <CodeIcon /> },
     ...(settings.stdio
       ? [
           {
@@ -1701,7 +1774,7 @@ export function Connections({
                       <SettingsIcon />
                       {t("connections.configure")}
                     </DropdownMenuItem>
-                    {conn.kind !== "api" && (
+                    {conn.kind !== "api" && conn.kind !== "script" && (
                       <DropdownMenuItem onClick={() => connect(conn)}>
                         <RefreshCwIcon />
                         {conn.kind === "stdio"
@@ -1738,7 +1811,9 @@ export function Connections({
                   className="text-muted-foreground truncate font-mono text-xs"
                   title={conn.url}
                 >
-                  {conn.url}
+                  {conn.activeScriptVersion
+                    ? `v${conn.activeScriptVersion}`
+                    : conn.url}
                 </p>
                 {conn.native?.account && (
                   <p className="text-muted-foreground truncate text-xs">
@@ -1967,6 +2042,9 @@ export function Connections({
                     vault={vaultFor(targetProject)}
                   />
                 )}
+                {!entry && kind === "script" && (
+                  <ScriptFields vault={vaultFor(targetProject)} />
+                )}
                 {!entry && kind === "api" && (
                   <ApiFields vault={vaultFor(targetProject)} />
                 )}
@@ -2066,21 +2144,73 @@ export function Connections({
           <DialogHeader>
             <DialogTitle>{editing?.name}</DialogTitle>
             <DialogDescription>
-              {editing?.kind === "stdio"
-                ? t("stdio.editHint")
-                : editing?.kind === "mcp"
-                  ? mcpOAuthEntry(entryOf(editing.plugin))
-                    ? t("native.editHint")
-                    : t("mcp.editHint")
-                  : editing?.kind === "native"
-                    ? t("native.editHint")
-                    : t("api.editHint")}
+              {editing?.kind === "script"
+                ? t("script.editHint")
+                : editing?.kind === "stdio"
+                  ? t("stdio.editHint")
+                  : editing?.kind === "mcp"
+                    ? mcpOAuthEntry(entryOf(editing.plugin))
+                      ? t("native.editHint")
+                      : t("mcp.editHint")
+                    : editing?.kind === "native"
+                      ? t("native.editHint")
+                      : t("api.editHint")}
             </DialogDescription>
           </DialogHeader>
           {editing && (
             <form onSubmit={update} className="flex flex-col gap-5">
               <FieldGroup>
-                {editing.kind === "stdio" ? (
+                {editing.kind === "script" ? (
+                  script ? (
+                    <>
+                      <ScriptFields
+                        config={script.config}
+                        vault={vaultFor(editing.projectId)}
+                        key={script.activeVersion}
+                      />
+                      <section className="space-y-2 border-t pt-4">
+                        <h3 className="text-sm font-medium">
+                          {t("script.history")}
+                        </h3>
+                        {script.versions.map(({ version, createdAt }) => (
+                          <div
+                            key={version}
+                            className="flex items-center justify-between gap-2 text-sm"
+                          >
+                            <span className="font-mono">v{version}</span>
+                            <time
+                              className="text-muted-foreground"
+                              dateTime={createdAt}
+                            >
+                              {new Date(createdAt).toLocaleString(locale)}
+                            </time>
+                            {version === script.activeVersion ? (
+                              <StatusPill tone="success">
+                                {t("script.active")}
+                              </StatusPill>
+                            ) : (
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                disabled={!!busy}
+                                onClick={() =>
+                                  activateVersion(editing, version)
+                                }
+                              >
+                                {t("script.activate")}
+                              </Button>
+                            )}
+                          </div>
+                        ))}
+                      </section>
+                    </>
+                  ) : (
+                    <p className="text-sm">
+                      {scriptError ?? t("common.working")}
+                    </p>
+                  )
+                ) : editing.kind === "stdio" ? (
                   <StdioFields
                     connection={editing}
                     onChange={setStdio}
@@ -2135,8 +2265,15 @@ export function Connections({
                 >
                   {t("common.cancel")}
                 </Button>
-                <Button type="submit" disabled={busy === "update"}>
-                  {busy === "update" ? t("common.working") : t("common.save")}
+                <Button
+                  type="submit"
+                  disabled={!!busy || (editing.kind === "script" && !script)}
+                >
+                  {busy === "update"
+                    ? t("common.working")
+                    : editing.kind === "script"
+                      ? t("script.publish")
+                      : t("common.save")}
                 </Button>
               </DialogFooter>
             </form>
@@ -2154,6 +2291,12 @@ export function Connections({
         connection={ruling}
         onClose={() => setRuling(undefined)}
         onSaved={reload}
+      />
+      <CredentialsHandoffDialog
+        connection={setupConnection}
+        catalog={catalog}
+        onClose={closeSetup}
+        onCompleted={reload}
       />
       <NameDialog request={naming} onClose={() => setNaming(undefined)} />
     </>

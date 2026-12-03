@@ -129,6 +129,38 @@ export const en = {
   "kind.api": "HTTP API",
   "kind.apiDescription":
     "An HTTP API with a fixed key. The key stays encrypted in keyhall and never reaches consumers.",
+  "kind.script": "Custom Tool (TypeScript)",
+  "kind.scriptDescription":
+    "Run TypeScript tools with an explicit HTTP allowlist.",
+  "script.tool": "Tool {number}",
+  "script.name": "Tool name",
+  "script.description": "Description",
+  "script.schema": "Input schema (JSON Schema)",
+  "script.code": "TypeScript or JavaScript",
+  "script.codeHint":
+    "Use args for input and await http(url, options) for allowed hosts.",
+  "script.readOnly": "Read-only hint",
+  "script.removeTool": "Remove tool",
+  "script.addTool": "Add tool",
+  "script.hosts": "Allowed HTTP hosts",
+  "script.hostsHint": "Use exact hostnames separated by spaces or new lines.",
+  "script.env": "HTTP credentials",
+  "script.envHint":
+    "Use {{env:NAME}} in an HTTP header or URL. An empty value keeps an existing credential.",
+  "script.envName": "Variable name",
+  "script.envValue": "Variable value",
+  "script.removeVariable": "Remove variable",
+  "script.addVariable": "Add variable",
+  "script.version": "Version number",
+  "script.versionHint": "Leave blank to choose the next minor version.",
+  "script.history": "Version history",
+  "script.active": "Active",
+  "script.activate": "Activate",
+  "script.publish": "Publish version",
+  "script.confirmActivate": "Activate version {version}?",
+  "script.activated": "Version {version} activated.",
+  "script.editHint":
+    "Save changes as a new version, or restore a previous version below.",
   "kind.mcp": "Remote MCP",
   "kind.mcpDescription":
     "A remote MCP server (Streamable HTTP), authorized with OAuth right after you create it, or with a key under Advanced.",
@@ -540,6 +572,18 @@ export const en = {
   "vault.viaPanel": "Panel",
   "connections.connecting": "Connecting {name}…",
   "connections.connectingShort": "Connecting…",
+  "connections.credentialsApiKey": "API key / secret",
+  "connections.credentialsDescription":
+    "Complete credentials securely in the panel. Values are encrypted in the project vault and linked via {{secret:...}} — agents never see plaintext keys.",
+  "connections.credentialsEnvKey": "Environment variable name",
+  "connections.credentialsGetKey": "Get credentials from provider",
+  "connections.credentialsHeader": "Header name",
+  "connections.credentialsPrefix": "Prefix",
+  "connections.credentialsSaveConnect": "Save to vault & connect",
+  "connections.credentialsSaved": "{name} connected",
+  "connections.credentialsTitle": "Complete credentials for {name}",
+  "connections.credentialsVaultHint":
+    "Saved encrypted in the project vault and referenced automatically by this connection.",
   "connections.redirecting": "Opening the {name} authorization page…",
   "connections.restarting": "Restarting {name}…",
   "connections.restartingShort": "Restarting…",
@@ -663,6 +707,18 @@ export const en = {
   "approvals.title": "Approvals",
   "approvals.when": "Asked {at} · valid until {until}",
   "approvals.who": "Token {token} ({person}) · {connection} in {project}",
+  "approvals.whoAdmin": "Token {token} ({person}) · Admin MCP in {project}",
+  "approvals.adminBadge": "Admin MCP",
+  "approvals.adminAction.create_stdio": "Create local stdio connection",
+  "approvals.adminAction.create_custom_url": "Create custom URL connection",
+  "approvals.adminAction.update_scope": "Update scope connections",
+  "approvals.adminAction.delete_connection": "Delete connection",
+  "approvals.adminSummaryCommand": "Command",
+  "approvals.adminSummaryUrl": "URL",
+  "approvals.adminSummaryScope": "Scope",
+  "approvals.adminSummaryConnection": "Connection",
+  "approvals.adminSummaryDiff":
+    "{added} added · {removed} removed · {changed} updated",
   "nav.approvals": "Approvals",
   "approvals.settings": "Timing",
   "approvals.settingsSaved": "Timing saved",
@@ -709,6 +765,28 @@ export const en = {
   "tokens.approvalElicitation": "Delegate approval to the MCP client",
   "tokens.approvalElicitationHelp":
     "This token lets the MCP client approve its own calls. Enable only for a client you trust to ask an admin.",
+  "tokens.adminBadgeDirect": "Admin MCP · Direct",
+  "tokens.adminBadgeProvisioner": "Admin MCP · Provisioner",
+  "tokens.adminEndpointHint":
+    "Control-plane endpoint for Admin MCP tokens (cannot be used on /mcp).",
+  "tokens.adminPolicy": "Admin policy",
+  "tokens.adminPolicyDirect": "Direct",
+  "tokens.adminPolicyDirectHint":
+    "Immediate control-plane actions within the token's scope.",
+  "tokens.adminPolicyProvisioner": "Provisioner",
+  "tokens.adminPolicyProvisionerHint":
+    "Recommended for agents that provision connections via catalog and vault references.",
+  "tokens.adminWarning":
+    "Control-plane tokens only work on /mcp/admin and can list and provision connections in the chosen scope. They cannot call data-plane tools or read secrets.",
+  "tokens.kind": "Token type",
+  "tokens.kindAdmin": "Admin MCP",
+  "tokens.kindAdminHint":
+    "Control plane (/mcp/admin) for managing connections and inspecting the catalog.",
+  "tokens.kindData": "MCP (tools & secrets)",
+  "tokens.kindDataHint":
+    "Data plane (/mcp) for calling connected tools and reading allowed secrets.",
+  "authorize.adminWarning":
+    "This client is requesting Admin MCP (/mcp/admin) control-plane access. It will be able to inspect and provision connections in the chosen target.",
   "notify.field.signingSecret": "Signing secret",
   "notify.callbackUrl": "Approval callback URL",
   "notify.callbackTelegram":

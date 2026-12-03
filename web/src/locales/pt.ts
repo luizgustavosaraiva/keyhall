@@ -134,6 +134,39 @@ export const pt: Record<keyof typeof en, string> = {
   "kind.api": "API HTTP",
   "kind.apiDescription":
     "API HTTP com chave fixa. A chave fica cifrada no keyhall e nunca chega aos consumidores.",
+  "kind.script": "Custom Tool (TypeScript)",
+  "kind.scriptDescription":
+    "Execute ferramentas TypeScript com uma lista explícita de hosts HTTP permitidos.",
+  "script.tool": "Ferramenta {number}",
+  "script.name": "Nome da ferramenta",
+  "script.description": "Descrição",
+  "script.schema": "Schema de entrada (JSON Schema)",
+  "script.code": "TypeScript ou JavaScript",
+  "script.codeHint":
+    "Use args para receber argumentos e await http(url, options) para acessar os hosts permitidos.",
+  "script.readOnly": "Indicar somente leitura",
+  "script.removeTool": "Remover ferramenta",
+  "script.addTool": "Adicionar ferramenta",
+  "script.hosts": "Hosts HTTP permitidos",
+  "script.hostsHint":
+    "Use nomes de host exatos, separados por espaços ou quebras de linha.",
+  "script.env": "Credenciais HTTP",
+  "script.envHint":
+    "Use {{env:NAME}} no cabeçalho HTTP ou na URL. Um valor vazio mantém a credencial existente.",
+  "script.envName": "Nome da variável",
+  "script.envValue": "Valor da variável",
+  "script.removeVariable": "Remover variável",
+  "script.addVariable": "Adicionar variável",
+  "script.version": "Número da versão",
+  "script.versionHint": "Deixe em branco para usar a próxima versão menor.",
+  "script.history": "Histórico de versões",
+  "script.active": "Ativa",
+  "script.activate": "Ativar",
+  "script.publish": "Publicar versão",
+  "script.confirmActivate": "Ativar a versão {version}?",
+  "script.activated": "Versão {version} ativada.",
+  "script.editHint":
+    "Salve as alterações em uma nova versão ou restaure uma versão anterior abaixo.",
   "kind.mcp": "MCP remoto",
   "kind.mcpDescription":
     "Servidor MCP remoto (Streamable HTTP), autorizado por OAuth logo depois de criado, ou por uma chave em Avançado.",
@@ -547,6 +580,18 @@ export const pt: Record<keyof typeof en, string> = {
   "vault.viaPanel": "Painel",
   "connections.connecting": "Conectando {name}…",
   "connections.connectingShort": "Conectando…",
+  "connections.credentialsApiKey": "Chave de API / segredo",
+  "connections.credentialsDescription":
+    "Preencha as credenciais com segurança no painel. Os valores são cifrados no cofre do projeto e referenciados via {{secret:...}} — agentes nunca veem chaves em texto plano.",
+  "connections.credentialsEnvKey": "Nome da variável de ambiente",
+  "connections.credentialsGetKey": "Obter credenciais no provedor",
+  "connections.credentialsHeader": "Nome do header",
+  "connections.credentialsPrefix": "Prefixo",
+  "connections.credentialsSaveConnect": "Salvar no cofre e conectar",
+  "connections.credentialsSaved": "{name} conectado",
+  "connections.credentialsTitle": "Completar credenciais de {name}",
+  "connections.credentialsVaultHint":
+    "Guardado cifrado no cofre do projeto e referenciado automaticamente por esta conexão.",
   "connections.redirecting": "Abrindo a página de autorização de {name}…",
   "connections.restarting": "Reiniciando {name}…",
   "connections.restartingShort": "Reiniciando…",
@@ -670,6 +715,18 @@ export const pt: Record<keyof typeof en, string> = {
   "approvals.title": "Aprovações",
   "approvals.when": "Pedida {at} · vale até {until}",
   "approvals.who": "Token {token} ({person}) · {connection} em {project}",
+  "approvals.whoAdmin": "Token {token} ({person}) · Admin MCP em {project}",
+  "approvals.adminBadge": "Admin MCP",
+  "approvals.adminAction.create_stdio": "Criar conexão local stdio",
+  "approvals.adminAction.create_custom_url": "Criar conexão com URL custom",
+  "approvals.adminAction.update_scope": "Atualizar conexões de escopo",
+  "approvals.adminAction.delete_connection": "Excluir conexão",
+  "approvals.adminSummaryCommand": "Comando",
+  "approvals.adminSummaryUrl": "URL",
+  "approvals.adminSummaryScope": "Escopo",
+  "approvals.adminSummaryConnection": "Conexão",
+  "approvals.adminSummaryDiff":
+    "{added} adicionadas · {removed} removidas · {changed} alteradas",
   "nav.approvals": "Aprovações",
   "approvals.settings": "Tempos",
   "approvals.settingsSaved": "Tempos salvos",
@@ -716,6 +773,28 @@ export const pt: Record<keyof typeof en, string> = {
   "tokens.approvalElicitation": "Delegar aprovação ao cliente MCP",
   "tokens.approvalElicitationHelp":
     "Este token permite que o cliente MCP aprove as próprias chamadas. Ative apenas para clientes em que você confia para consultar um admin.",
+  "tokens.adminBadgeDirect": "Admin MCP · Direto",
+  "tokens.adminBadgeProvisioner": "Admin MCP · Provisionador",
+  "tokens.adminEndpointHint":
+    "Endpoint do plano de controle para tokens Admin MCP (não funciona em /mcp).",
+  "tokens.adminPolicy": "Política admin",
+  "tokens.adminPolicyDirect": "Direto",
+  "tokens.adminPolicyDirectHint":
+    "Ações imediatas no plano de controle dentro do alvo escolhido.",
+  "tokens.adminPolicyProvisioner": "Provisionador",
+  "tokens.adminPolicyProvisionerHint":
+    "Recomendado para agentes que provisionam conexões pelo catálogo e referências do cofre.",
+  "tokens.adminWarning":
+    "Tokens do plano de controle funcionam apenas em /mcp/admin e podem listar e provisionar conexões no alvo escolhido. Eles não executam tools de dados nem leem secrets.",
+  "tokens.kind": "Tipo de token",
+  "tokens.kindAdmin": "Admin MCP",
+  "tokens.kindAdminHint":
+    "Plano de controle (/mcp/admin) para gerenciar conexões e consultar o catálogo.",
+  "tokens.kindData": "MCP (tools e secrets)",
+  "tokens.kindDataHint":
+    "Plano de dados (/mcp) para chamar tools conectadas e ler secrets liberados.",
+  "authorize.adminWarning":
+    "Este cliente está pedindo acesso ao plano de controle Admin MCP (/mcp/admin). Ele poderá inspecionar e provisionar conexões no alvo escolhido.",
   "notify.field.signingSecret": "Segredo de assinatura",
   "notify.callbackUrl": "URL de callback para aprovações",
   "notify.callbackTelegram":

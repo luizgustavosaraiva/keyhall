@@ -2,10 +2,16 @@
 // Stop the server first. Usage (in the container: node dist/scripts/rotate-key.js):
 //   KEYHALL_ENCRYPTION_KEY=<current> KEYHALL_NEW_ENCRYPTION_KEY=<new> pnpm --filter server key:rotate
 // Then set KEYHALL_ENCRYPTION_KEY to the new key and start the server.
-import { and, eq } from "drizzle-orm"
+import { and, eq, isNotNull } from "drizzle-orm"
 import { decrypt, encrypt, key } from "../crypto.js"
 import { db } from "../db/index.js"
-import { connection, notificationChannel, secretVersion } from "../db/schema.js"
+import {
+  connection,
+  mcpTask,
+  notificationChannel,
+  scriptVersion,
+  secretVersion,
+} from "../db/schema.js"
 
 const oldKey = key()
 const newKey = key("KEYHALL_NEW_ENCRYPTION_KEY")
@@ -37,6 +43,31 @@ db.transaction((tx) => {
     tx.update(notificationChannel)
       .set({ configEnc: encrypt(decrypt(ch.configEnc, oldKey), newKey) })
       .where(eq(notificationChannel.id, ch.id))
+      .run()
+  }
+  const tasks = tx
+    .select({ id: mcpTask.id, result: mcpTask.resultEnc })
+    .from(mcpTask)
+    .where(isNotNull(mcpTask.resultEnc))
+    .all()
+  for (const task of tasks) {
+    tx.update(mcpTask)
+      .set({
+        resultEnc: encrypt(decrypt(task.result, oldKey), newKey),
+        updatedAt: mcpTask.updatedAt,
+      })
+      .where(eq(mcpTask.id, task.id))
+      .run()
+  }
+  for (const row of tx.select().from(scriptVersion).all()) {
+    tx.update(scriptVersion)
+      .set({ secretEnc: encrypt(decrypt(row.secretEnc, oldKey), newKey) })
+      .where(
+        and(
+          eq(scriptVersion.connectionId, row.connectionId),
+          eq(scriptVersion.version, row.version)
+        )
+      )
       .run()
   }
   for (const v of versions) {

@@ -2,15 +2,19 @@
 
 From an empty install to an AI agent calling tools through keyhall, in about ten minutes.
 
-You need a running keyhall. If you don't have one yet, follow
-[Deploy with Docker](deploy/docker.md) (or [from source](deploy/from-source.md)) and come back
-when the log shows the setup code.
+For a local install with Node.js 24 or later, run `npx keyhall --open` once the package is
+published. To try the current checkout, run `pnpm install --frozen-lockfile`, `pnpm pack:npm`,
+then `npx --package ./dist/keyhall-<version>.tgz keyhall --open`.
+
+The CLI keeps the SQLite database and generated keys in `~/.keyhall` by default. Use `--data-dir`
+for another directory, or `--host` and `--port` for a different listen address. To run on a
+server, see [Deploy with Docker](deploy/docker.md) or [Deploy from source](deploy/from-source.md).
 
 ## 1. Create the administrator account
 
 Open keyhall in the browser. The first screen asks for:
 
-- the **setup code** printed in the server log (`docker compose logs keyhall`);
+- the **setup code** printed in the terminal or server log (`docker compose logs keyhall`);
 - your name, e-mail and password;
 - the name of your first **organization** (you can rename it later).
 
@@ -72,6 +76,23 @@ For APIs that don't have an MCP server:
    MCP tool; without a spec the API is available only through the [proxy](api.md#proxy). A URL
    is downloaded again on every save. A file stays as uploaded, so you can trim a copy of the
    spec to the routes you want to expose and upload that.
+
+### A Custom Tool in TypeScript
+
+Choose **Custom Tool (TypeScript)** under **Custom**. Give each tool a name, a description,
+a JSON Schema for its arguments, and a TypeScript or JavaScript function body. For example,
+with an input schema that requires a numeric `a`, use `const next: number = args.a + 1; return next`.
+
+To call a service, put its hostname in **Allowed HTTP hosts** and use
+`await http(url, { method, headers, body })`. It returns `status`, `headers`, and the response
+body as text. Use `{{secret:NAME}}` or `{{env:NAME}}` in an HTTP header or URL. Declare direct
+vault references in the tool code and put reusable credentials under **HTTP credentials**.
+KeyHall resolves the references outside the script. Only allow hosts that you trust with
+those credentials. Scripts share the sandbox limits, including a limit of 20 HTTP calls per run.
+
+Choose **Configure** to publish an immutable version or activate an earlier one. Tools are
+available to tokens that reach the connection, subject to the same scopes and approvals as
+other tools.
 
 ## 3. Store keys as secrets (recommended)
 

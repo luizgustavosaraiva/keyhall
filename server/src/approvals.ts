@@ -1,8 +1,8 @@
 import { createHash, randomUUID } from "node:crypto"
-import { and, desc, eq, gt, inArray } from "drizzle-orm"
+import { and, desc, eq, gt, inArray, sql } from "drizzle-orm"
 import { Hono } from "hono"
 import * as z from "zod"
-import type { Access, Link } from "./access.js"
+import type { Access, AdminMcpAccess, Link } from "./access.js"
 import { decideApproval, decided } from "./approval-decisions.js"
 import { approvalRule } from "./approval-rules.js"
 import { db } from "./db/index.js"
@@ -29,6 +29,12 @@ function canonical(value: unknown): unknown {
   return value
 }
 
+export type AdminAction =
+  | "create_stdio"
+  | "create_custom_url"
+  | "update_scope"
+  | "delete_connection"
+
 const callKeyOf = (
   tokenId: string,
   connectionId: string,
@@ -38,6 +44,24 @@ const callKeyOf = (
   createHash("sha256")
     .update(
       JSON.stringify([tokenId, connectionId, tool, canonical(args ?? {})])
+    )
+    .digest("hex")
+
+export const adminCallKeyOf = (
+  tokenId: string,
+  action: AdminAction,
+  projectId: string,
+  args: unknown
+) =>
+  createHash("sha256")
+    .update(
+      JSON.stringify([
+        "admin_action",
+        tokenId,
+        action,
+        projectId,
+        canonical(args ?? {}),
+      ])
     )
     .digest("hex")
 
@@ -68,9 +92,16 @@ export async function requestApproval(
   tool: string,
   exposedName: string,
   args: unknown,
-  deadline: number
+  deadline: number,
+  task?: {
+    id: string
+    signal: AbortSignal
+    pending: (approvalId: string) => void
+  }
 ): Promise<Outcome> {
-  const callKey = callKeyOf(access.token.id, link.conn.id, tool, args)
+  const baseKey = callKeyOf(access.token.id, link.conn.id, tool, args)
+  // An approval for a task belongs to that execution only, including retries of tools/call.
+  const callKey = task ? `${baseKey}:${task.id}` : baseKey
   const timing = approvalTiming()
   const now = new Date()
   const open = db
@@ -101,7 +132,12 @@ export async function requestApproval(
         tokenId: access.token.id,
         tokenName: access.token.name,
         requestedBy: access.token.email,
-        expiresAt: new Date(now.getTime() + timing.validMinutes * 60_000),
+        expiresAt: new Date(
+          Math.min(
+            now.getTime() + timing.validMinutes * 60_000,
+            task ? deadline : Infinity
+          )
+        ),
       })
       .returning()
       .get()
@@ -117,7 +153,107 @@ export async function requestApproval(
     })
   }
   const id = pending.id
-  const remaining = deadline - Date.now()
+  task?.pending(id)
+  const remaining = Math.min(deadline, pending.expiresAt.getTime()) - Date.now()
+  if (remaining <= 0 || task?.signal.aborted) return { status: "pending", id }
+  const decision = await new Promise<"approved" | "denied" | "timeout">(
+    (resolve) => {
+      const done = (d: "approved" | "denied" | "timeout") => {
+        clearTimeout(timer)
+        decided.off(id, done)
+        task?.signal.removeEventListener("abort", abort)
+        resolve(d)
+      }
+      const abort = () => done("timeout")
+      const timer = setTimeout(abort, remaining)
+      decided.on(id, done)
+      task?.signal.addEventListener("abort", abort, { once: true })
+    }
+  )
+  if (decision === "timeout" || task?.signal.aborted)
+    return { status: "pending", id }
+  if (decision === "denied") {
+    const [row] = await db
+      .select({ by: toolApproval.decidedBy })
+      .from(toolApproval)
+      .where(eq(toolApproval.id, id))
+    return { status: "denied", by: row?.by ?? null }
+  }
+  return claim(id) ? { status: "approved" } : { status: "pending", id }
+}
+
+export async function requestAdminApproval(
+  access: AdminMcpAccess,
+  opts: {
+    action: AdminAction
+    exposedName: string
+    projectId: string
+    projectName: string
+    connectionId?: string | null
+    targetLabel?: string
+    // Canonical input used for callKey matching.
+    args: unknown
+    // Optional enriched payload shown to admins in the panel / notifications.
+    displayArgs?: unknown
+    deadline: number
+  }
+): Promise<Outcome> {
+  const callKey = adminCallKeyOf(
+    access.token.id,
+    opts.action,
+    opts.projectId,
+    opts.args
+  )
+  const timing = approvalTiming()
+  const now = new Date()
+  const open = db
+    .select()
+    .from(toolApproval)
+    .where(
+      and(
+        eq(toolApproval.kind, "admin_action"),
+        eq(toolApproval.callKey, callKey),
+        inArray(toolApproval.status, ["pending", "approved"]),
+        gt(toolApproval.expiresAt, now)
+      )
+    )
+    .orderBy(desc(toolApproval.createdAt))
+    .all()
+  const approved = open.find((a) => a.status === "approved")
+  if (approved && claim(approved.id)) return { status: "approved" }
+  let pending = open.find((a) => a.status === "pending")
+  if (!pending) {
+    pending = db
+      .insert(toolApproval)
+      .values({
+        id: randomUUID(),
+        kind: "admin_action",
+        connectionId: opts.connectionId ?? null,
+        targetProjectId: opts.projectId,
+        tool: opts.action,
+        exposedName: opts.exposedName,
+        args: opts.displayArgs ?? opts.args ?? {},
+        callKey,
+        tokenId: access.token.id,
+        tokenName: access.token.name,
+        requestedBy: access.token.email,
+        expiresAt: new Date(now.getTime() + timing.validMinutes * 60_000),
+      })
+      .returning()
+      .get()
+    notifyApproval({
+      id: pending.id,
+      tool: opts.action,
+      exposedName: `${opts.exposedName} (${opts.action})`,
+      connection: opts.targetLabel ?? `Admin MCP · ${opts.projectName}`,
+      tokenName: pending.tokenName,
+      requestedBy: pending.requestedBy,
+      args: pending.args,
+      expiresAt: pending.expiresAt,
+    })
+  }
+  const id = pending.id
+  const remaining = opts.deadline - Date.now()
   if (remaining <= 0) return { status: "pending", id }
   const decision = await new Promise<"approved" | "denied" | "timeout">(
     (resolve) => {
@@ -187,26 +323,34 @@ export const approvals = new Hono<AdminEnv>()
         project: { id: project.id, orgId: project.orgId, name: project.name },
       })
       .from(toolApproval)
-      .innerJoin(connection, eq(toolApproval.connectionId, connection.id))
-      .innerJoin(project, eq(connection.projectId, project.id))
+      .leftJoin(connection, eq(toolApproval.connectionId, connection.id))
+      .leftJoin(
+        project,
+        sql`${project.id} = coalesce(${toolApproval.targetProjectId}, ${connection.projectId})`
+      )
       .orderBy(desc(toolApproval.createdAt))
       .limit(100)
     return c.json(
-      rows.map(({ a, connection: conn, project: p }) => ({
-        id: a.id,
-        tool: a.tool,
-        exposedName: a.exposedName,
-        args: a.args,
-        tokenName: a.tokenName,
-        requestedBy: a.requestedBy,
-        status: statusOf(a),
-        decidedBy: a.decidedBy,
-        decidedAt: a.decidedAt,
-        expiresAt: a.expiresAt,
-        createdAt: a.createdAt,
-        connection: conn,
-        project: p,
-      }))
+      rows
+        .filter(({ a, connection: conn, project: p }) =>
+          a.kind === "tool" ? !!(conn && p) : !!p
+        )
+        .map(({ a, connection: conn, project: p }) => ({
+          id: a.id,
+          kind: a.kind,
+          tool: a.tool,
+          exposedName: a.exposedName,
+          args: a.args,
+          tokenName: a.tokenName,
+          requestedBy: a.requestedBy,
+          status: statusOf(a),
+          decidedBy: a.decidedBy,
+          decidedAt: a.decidedAt,
+          expiresAt: a.expiresAt,
+          createdAt: a.createdAt,
+          connection: conn?.id ? conn : null,
+          project: p,
+        }))
     )
   })
   .post("/:id/:decision{approve|deny}", async (c) => {

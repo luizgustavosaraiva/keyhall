@@ -96,7 +96,39 @@ its only way out, besides reading the catalog with `tools()`. Limits per run: 60
 output over 24,000 characters is cut.
 
 `/mcp/<scope-slug>` is still accepted for consumers configured with older versions. The token
-must belong to that scope.
+must belong to that scope. The slug `admin` is reserved for `/mcp/admin`.
+
+## Admin MCP (`/mcp/admin`)
+
+```
+POST https://<host>/mcp/admin
+```
+
+Stateless Streamable HTTP control-plane endpoint for **Admin MCP tokens** (created from **Tokens**
+with type **Admin MCP** or via OAuth with scope `mcp:admin` and resource metadata at
+`/.well-known/oauth-protected-resource/mcp/admin`).
+
+| Tool | Purpose | Governance (`provisioner` / `direct`) |
+|---|---|---|
+| `admin__list_projects` | List projects reachable by the token | Read-only |
+| `admin__list_catalog` | Search the built-in catalog by `query` / `category` | Read-only |
+| `admin__list_connections` | List sanitized connections (never reveals secret values) | Read-only |
+| `admin__list_scopes` | List reachable scopes with connections and `allowedTools` | Read-only |
+| `admin__create_connection` | Create catalog MCP, custom MCP/API (SSRF-checked), `stdio` (when enabled), or pending handoff (`credentialsPending: true`) | Catalog MCP: immediate · Custom URL: approval / direct · `stdio`: always approval |
+| `admin__validate_connection` | Connect & verify a connection (`connected`, `authorize`, `awaiting_credentials`, or `error`) | Read/connect (SSRF-checked) |
+| `admin__list_connection_tools` | List tools exposed by a reachable connection | Read-only |
+| `admin__update_scope_connections` | Replace a scope's connections and per-connection `allowedTools` (preserving secrets and skills) | Approval / direct |
+| `admin__delete_connection` | Delete a reachable connection (stopping `stdio` if running) | Approval / direct |
+
+### Out-of-band credentials handoff
+
+Pass `credentialsPending: true` (and optional `notify: true | false`, defaulting to `true` for
+`provisioner`) to `admin__create_connection` when the required API key, header, `stdio` secret, or
+native OAuth client is not yet in the vault. KeyHall creates the connection in `pending` state,
+returns `{ connection, status: "awaiting_credentials", setupUrl }`, and optionally sends a
+`connection.credentials_needed` notification (with no secret values) to enabled channels. Opening
+`setupUrl` (`/#connections?setup=<id>`) as an admin opens the credential dialog, saves the secret
+encrypted in the project's vault via `{{secret:NAME}}`, and connects automatically.
 
 ## Secrets
 

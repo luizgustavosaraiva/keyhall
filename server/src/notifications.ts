@@ -46,6 +46,18 @@ export type ApprovalEvent = {
   expiresAt: Date
 }
 
+export type CredentialsNeededEvent = {
+  connectionId: string
+  connectionName: string
+  connectionSlug: string
+  projectName: string
+  kind: string
+  plugin?: string | null
+  setupUrl: string
+  tokenName: string
+  requestedBy: string
+}
+
 const panelUrl = () =>
   (process.env.BETTER_AUTH_URL ?? "http://localhost:8787").replace(/\/+$/, "")
 
@@ -225,6 +237,104 @@ export function notifyApproval(event: ApprovalEvent) {
     .where(eq(notificationChannel.enabled, true))
     .then((channels) =>
       Promise.allSettled(channels.map((ch) => send(ch, event)))
+    )
+    .catch((err) => console.error("notifications failed:", err))
+}
+
+async function deliverCredentialsNeeded(
+  channel: Channel,
+  config: Config,
+  event: CredentialsNeededEvent
+) {
+  const title = "keyhall: credentials needed"
+  const text = [
+    `${event.tokenName} (${event.requestedBy}) created ${event.connectionName} (${event.kind}) in ${event.projectName} and needs credentials to connect.`,
+    "",
+    `Complete setup securely in the panel: ${event.setupUrl}`,
+  ].join("\n")
+
+  switch (channel.kind) {
+    case "telegram":
+      return post(
+        `${telegramApi(config.botToken)}/sendMessage`,
+        json({
+          chat_id: config.chatId,
+          text: `${title}\n\n${text}`,
+          disable_web_page_preview: true,
+        })
+      )
+    case "ntfy":
+      return post(config.url, {
+        headers: {
+          Title: title,
+          Click: event.setupUrl,
+          Tags: "key",
+          ...(config.token && { Authorization: `Bearer ${config.token}` }),
+        },
+        body: text,
+      })
+    case "discord":
+      return post(config.webhookUrl, json({ content: `**${title}**\n${text}` }))
+    case "slack":
+      return post(config.webhookUrl, json({ text: `*${title}*\n${text}` }))
+    case "webhook": {
+      const body = JSON.stringify({
+        event: "connection.credentials_needed",
+        connection: {
+          id: event.connectionId,
+          name: event.connectionName,
+          slug: event.connectionSlug,
+          kind: event.kind,
+          plugin: event.plugin ?? null,
+          project: event.projectName,
+        },
+        token: event.tokenName,
+        requestedBy: event.requestedBy,
+        setupUrl: event.setupUrl,
+      })
+      const headers: Record<string, string> = {
+        "content-type": "application/json",
+      }
+      if (config.secret)
+        headers["x-keyhall-signature"] =
+          `sha256=${createHmac("sha256", config.secret).update(body).digest("hex")}`
+      return post(config.url, { headers, body })
+    }
+  }
+}
+
+async function sendCredentialsNeeded(
+  channel: Channel,
+  event: CredentialsNeededEvent
+) {
+  try {
+    await deliverCredentialsNeeded(
+      channel,
+      decrypt<Config>(channel.configEnc) ?? {},
+      event
+    )
+    await db
+      .update(notificationChannel)
+      .set({ lastSentAt: new Date(), lastError: null })
+      .where(eq(notificationChannel.id, channel.id))
+  } catch (err) {
+    const error = (err as Error).message
+    console.error(`notification ${channel.name} failed:`, error)
+    await db
+      .update(notificationChannel)
+      .set({ lastError: error })
+      .where(eq(notificationChannel.id, channel.id))
+  }
+}
+
+// Fire and forget: notifies enabled channels that an Admin MCP connection needs credentials.
+// Never includes secret values.
+export function notifyCredentialsNeeded(event: CredentialsNeededEvent) {
+  db.select()
+    .from(notificationChannel)
+    .where(eq(notificationChannel.enabled, true))
+    .then((channels) =>
+      Promise.allSettled(channels.map((ch) => sendCredentialsNeeded(ch, event)))
     )
     .catch((err) => console.error("notifications failed:", err))
 }

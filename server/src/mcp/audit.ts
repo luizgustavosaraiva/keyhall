@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto"
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js"
 import { lt } from "drizzle-orm"
-import type { Access, Link } from "../access.js"
+import type { Access, AdminMcpAccess, Link } from "../access.js"
 import { db } from "../db/index.js"
 import { toolCall } from "../db/schema.js"
 
@@ -16,7 +16,10 @@ type Report = (status: Status, message?: string) => void
 
 const windows = new Map<string, { expires: number; count: number }>()
 const minute = 60_000
-function reserveCall({ id, rateLimitPerMin }: Access["token"]): number | null {
+function reserveCall({
+  id,
+  rateLimitPerMin,
+}: Pick<Access["token"], "id" | "rateLimitPerMin">): number | null {
   if (rateLimitPerMin === null) {
     windows.delete(id)
     return null
@@ -50,7 +53,7 @@ function argsSummary(args: Call["args"]) {
   return shortened
 }
 
-function location(access: Access, link: Link | undefined) {
+export function auditLocation(access: Access, link: Link | undefined) {
   if (link) return { orgId: link.project.orgId, projectId: link.project.id }
   const { target } = access
   if (target.kind === "project")
@@ -84,7 +87,7 @@ export async function auditMcp<T>(
     throw error
   } finally {
     try {
-      const { orgId, projectId } = location(access, call.link)
+      const { orgId, projectId } = auditLocation(access, call.link)
       if (orgId) {
         db.insert(toolCall)
           .values({
@@ -136,6 +139,105 @@ export function auditTool(
     if (result.isError && !reported) report("error", "Tool returned an error")
     return result
   })
+}
+
+export function auditAdminTool(
+  access: AdminMcpAccess,
+  call: {
+    tool: string
+    args?: Record<string, unknown>
+  },
+  run: (
+    report: Report,
+    setTarget: (target: {
+      projectId?: string | null
+      connectionId?: string | null
+      connectionSlug?: string | null
+    }) => void
+  ) => CallToolResult | Promise<CallToolResult>
+): Promise<CallToolResult> {
+  const start = performance.now()
+  const createdAt = new Date()
+  const outcome: { status: Status; errorMessage?: string } = { status: "ok" }
+  const orgId =
+    access.target.kind === "org"
+      ? access.target.org.id
+      : access.target.project.orgId
+  const target: {
+    projectId: string | null
+    connectionId: string | null
+    connectionSlug: string | null
+  } = {
+    projectId:
+      access.target.kind === "project" ? access.target.project.id : null,
+    connectionId: null,
+    connectionSlug: null,
+  }
+  return (async () => {
+    try {
+      const retryAfterSeconds = reserveCall(access.token)
+      if (retryAfterSeconds !== null) {
+        const message = `Rate limit exceeded (${access.token.rateLimitPerMin} calls per minute). Try again in ${retryAfterSeconds}s.`
+        outcome.status = "rate_limited"
+        outcome.errorMessage = message
+        return {
+          isError: true,
+          content: [{ type: "text" as const, text: message }],
+        }
+      }
+      let reported = false
+      const result = await run(
+        (status, message) => {
+          reported = true
+          outcome.status = status
+          outcome.errorMessage = message
+        },
+        (next) => {
+          if (next.projectId !== undefined) target.projectId = next.projectId
+          if (next.connectionId !== undefined)
+            target.connectionId = next.connectionId
+          if (next.connectionSlug !== undefined)
+            target.connectionSlug = next.connectionSlug
+        }
+      )
+      if (result.isError && !reported) {
+        outcome.status = "error"
+        outcome.errorMessage = "Admin tool returned an error"
+      }
+      return result
+    } catch (error) {
+      if (outcome.status === "ok") {
+        outcome.status = "error"
+        outcome.errorMessage = "Admin MCP request failed"
+      }
+      throw error
+    } finally {
+      try {
+        if (orgId) {
+          db.insert(toolCall)
+            .values({
+              id: randomUUID(),
+              orgId,
+              projectId: target.projectId,
+              tokenId: access.token.id,
+              tokenName: access.token.name,
+              actor: access.token.email,
+              connectionId: target.connectionId,
+              connectionSlug: target.connectionSlug,
+              tool: call.tool,
+              mode: "tools",
+              ...outcome,
+              durationMs: Math.round(performance.now() - start),
+              argsSummary: argsSummary(call.args),
+              createdAt,
+            })
+            .run()
+        }
+      } catch {
+        console.error("Could not write Admin MCP audit entry")
+      }
+    }
+  })()
 }
 
 export function startAuditMaintenance() {

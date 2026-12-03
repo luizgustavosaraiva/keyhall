@@ -12,6 +12,7 @@ import {
 import { Input } from "@/components/ui/input"
 import { authClient } from "@/lib/auth-client"
 import { useI18n } from "@/lib/i18n"
+import { safeNextPath } from "@/lib/safe-next"
 
 export function Login({ google }: { google?: boolean }) {
   const { t } = useI18n()
@@ -29,14 +30,23 @@ export function Login({ google }: { google?: boolean }) {
     window.history.replaceState(null, "", url.pathname + url.search + url.hash)
   }, [])
 
+  const nextParam = new URLSearchParams(window.location.search).get("next")
+  const validNext = safeNextPath(nextParam)
+
   async function withGoogle() {
     setPending(true)
     setError(undefined)
     door.open()
+    const fallbackCallback =
+      window.location.pathname === "/login"
+        ? "/"
+        : window.location.pathname +
+          window.location.search +
+          window.location.hash
     const { error } = await authClient.signIn.social({
       provider: "google",
-      // Back to where sign-in started (e.g. an MCP client's authorization request).
-      callbackURL: window.location.pathname + window.location.search,
+      // Back to where sign-in started (e.g. OAuth callback or MCP authorization), never open-redirecting.
+      callbackURL: validNext ?? fallbackCallback,
       errorCallbackURL: window.location.pathname + window.location.search,
     })
     if (error) {
@@ -52,7 +62,7 @@ export function Login({ google }: { google?: boolean }) {
     setPending(true)
     setError(undefined)
     door.open()
-    const { error } = await authClient.signIn.email({
+    const { data, error } = await authClient.signIn.email({
       email: String(form.get("email")),
       password: String(form.get("password")),
     })
@@ -60,6 +70,20 @@ export function Login({ google }: { google?: boolean }) {
     if (error) {
       door.fail()
       setError(error.message ?? t("login.failed"))
+      return
+    }
+    const role = (data?.user as { role?: string } | undefined)?.role
+    if (nextParam !== null) {
+      if (validNext && role === "admin") {
+        window.location.assign(validNext)
+        return
+      }
+      // Invalid next (open-redirect attempt) or non-admin: ignore next and go to /.
+      window.location.assign("/")
+      return
+    }
+    if (window.location.pathname === "/login") {
+      window.history.replaceState(null, "", `/${window.location.hash}`)
     }
   }
 

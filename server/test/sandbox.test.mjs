@@ -48,6 +48,19 @@ test("accepts a bare async function", async () => {
   assert.equal(run.ok && run.result, 42)
 })
 
+test("strips TypeScript in code bodies and bare async functions", async () => {
+  for (const code of [
+    "const n: number = 41; return n + 1",
+    "async (): Promise<number> => { return 42 }",
+  ]) {
+    assert.deepEqual(await runCode(code, tool), {
+      ok: true,
+      result: 42,
+      logs: [],
+    })
+  }
+})
+
 test("a failed tool call throws inside the code", async () => {
   const run = await runCode(
     `try { await call("fail") } catch (e) { return e.message }`,

@@ -103,7 +103,8 @@ export type Connection = {
   projectId: string
   slug: string
   name: string
-  kind: "mcp" | "api" | "stdio" | "native"
+  kind: "mcp" | "api" | "stdio" | "native" | "script"
+  activeScriptVersion: string | null
   url: string
   authHeader: string | null
   authPrefix: string | null
@@ -143,6 +144,24 @@ export type Connection = {
   // Tools that wait for an admin's approval on each call.
   approvalTools: string[]
   approvalRules: ApprovalRule[]
+}
+
+export type ScriptConfig = {
+  tools: {
+    name: string
+    description: string
+    inputSchema: Record<string, unknown>
+    code: string
+    readOnly?: boolean
+  }[]
+  allowedHosts: string[]
+  env: Record<string, string>
+}
+
+export type ScriptHistory = {
+  activeVersion: string
+  config: ScriptConfig
+  versions: { version: string; createdAt: string }[]
 }
 
 export type Scope = {
@@ -252,6 +271,8 @@ export type Token = {
   target: { kind: "org" | "project" | "scope" | "member"; id: string }
   // "code": the client sees search and execute (Code Mode); "tools": every tool.
   mode: "tools" | "code"
+  // Non-null for control-plane Admin MCP tokens (/mcp/admin).
+  adminPolicy?: "direct" | "provisioner" | null
   rateLimitPerMin?: number | null
   approvalElicitation?: boolean
   expiresAt: string | null
@@ -322,6 +343,7 @@ export type Reach = {
 // A call waiting for (or decided by) an admin.
 export type Approval = {
   id: string
+  kind?: "tool" | "admin_action"
   tool: string
   exposedName: string
   args: unknown
@@ -332,7 +354,7 @@ export type Approval = {
   decidedAt: string | null
   expiresAt: string
   createdAt: string
-  connection: { id: string; name: string }
+  connection: { id: string; name: string } | null
   project: { id: string; orgId: string; name: string }
 }
 

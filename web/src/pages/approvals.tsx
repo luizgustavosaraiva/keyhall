@@ -39,6 +39,86 @@ const argsText = (args: unknown) => {
   return text.length > MAX_ARGS ? `${text.slice(0, MAX_ARGS)}\n…` : text
 }
 
+type AdminActionKey =
+  | "create_stdio"
+  | "create_custom_url"
+  | "update_scope"
+  | "delete_connection"
+
+const adminActionKeys: readonly AdminActionKey[] = [
+  "create_stdio",
+  "create_custom_url",
+  "update_scope",
+  "delete_connection",
+]
+
+function isAdminActionKey(tool: string): tool is AdminActionKey {
+  return (adminActionKeys as readonly string[]).includes(tool)
+}
+
+function adminSummary(
+  a: Approval,
+  t: ReturnType<typeof useI18n>["t"]
+): { label: string; value: string }[] {
+  if (!a.args || typeof a.args !== "object") return []
+  const data = a.args as Record<string, unknown>
+  const items: { label: string; value: string }[] = []
+  if (a.tool === "create_stdio" && typeof data.command === "string") {
+    const cmdArgs = Array.isArray(data.args)
+      ? data.args.map(String).join(" ")
+      : ""
+    items.push({
+      label: t("approvals.adminSummaryCommand"),
+      value: cmdArgs ? `${data.command} ${cmdArgs}` : data.command,
+    })
+  }
+  if (a.tool === "create_custom_url" && typeof data.url === "string") {
+    items.push({
+      label: t("approvals.adminSummaryUrl"),
+      value: data.url,
+    })
+  }
+  if (a.tool === "update_scope") {
+    const scopeName =
+      typeof data.scopeName === "string"
+        ? data.scopeName
+        : typeof data.scopeId === "string"
+          ? data.scopeId
+          : ""
+    if (scopeName) {
+      items.push({
+        label: t("approvals.adminSummaryScope"),
+        value: scopeName,
+      })
+    }
+    const diff = data.diff as
+      | { added?: unknown[]; removed?: unknown[]; changed?: unknown[] }
+      | undefined
+    if (diff) {
+      items.push({
+        label: t("approvals.adminBadge"),
+        value: t("approvals.adminSummaryDiff", {
+          added: diff.added?.length ?? 0,
+          removed: diff.removed?.length ?? 0,
+          changed: diff.changed?.length ?? 0,
+        }),
+      })
+    }
+  }
+  if (a.tool === "delete_connection") {
+    const connLabel = [data.name, data.slug ? `(${String(data.slug)})` : ""]
+      .filter(Boolean)
+      .join(" ")
+    if (connLabel) {
+      items.push({
+        label: t("approvals.adminSummaryConnection"),
+        value: connLabel,
+      })
+    }
+  }
+  return items
+}
+
 // Calls waiting for a decision, and the latest decisions. The agent's call waits a little; after
 // that, an approval holds for the same call for 15 minutes.
 export function Approvals({
@@ -147,52 +227,86 @@ export function Approvals({
         />
       ) : (
         <ul className="flex flex-col gap-4">
-          {pending.map((a) => (
-            <li
-              key={a.id}
-              className="surface ring-warning/40 flex flex-col gap-4 p-5 ring-1"
-            >
-              <div className="flex flex-wrap items-start gap-3">
-                <div className="flex min-w-0 flex-1 flex-col gap-1">
-                  <span className="font-mono text-sm font-medium break-all">
-                    {a.exposedName}
-                  </span>
-                  <span className="text-muted-foreground text-xs">
-                    {t("approvals.who", {
-                      token: a.tokenName,
-                      person: a.requestedBy,
-                      connection: a.connection.name,
-                      project: a.project.name,
-                    })}
-                  </span>
-                  <span className="text-muted-foreground text-xs">
-                    {t("approvals.when", {
-                      at: date(a.createdAt),
-                      until: date(a.expiresAt),
-                    })}
-                  </span>
+          {pending.map((a) => {
+            const isAdmin = a.kind === "admin_action"
+            const summary = isAdmin ? adminSummary(a, t) : []
+            return (
+              <li
+                key={a.id}
+                className="surface ring-warning/40 flex flex-col gap-4 p-5 ring-1"
+              >
+                <div className="flex flex-wrap items-start gap-3">
+                  <div className="flex min-w-0 flex-1 flex-col gap-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      {isAdmin && (
+                        <StatusPill tone="warning" dot={false}>
+                          {t("approvals.adminBadge")}
+                        </StatusPill>
+                      )}
+                      <span className="font-mono text-sm font-medium break-all">
+                        {isAdmin && isAdminActionKey(a.tool)
+                          ? t(`approvals.adminAction.${a.tool}`)
+                          : a.exposedName}
+                      </span>
+                    </div>
+                    <span className="text-muted-foreground text-xs">
+                      {isAdmin || !a.connection
+                        ? t("approvals.whoAdmin", {
+                            token: a.tokenName,
+                            person: a.requestedBy,
+                            project: a.project.name,
+                          })
+                        : t("approvals.who", {
+                            token: a.tokenName,
+                            person: a.requestedBy,
+                            connection: a.connection.name,
+                            project: a.project.name,
+                          })}
+                    </span>
+                    <span className="text-muted-foreground text-xs">
+                      {t("approvals.when", {
+                        at: date(a.createdAt),
+                        until: date(a.expiresAt),
+                      })}
+                    </span>
+                    {summary.length > 0 && (
+                      <div className="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-xs">
+                        {summary.map((item) => (
+                          <span
+                            key={`${item.label}:${item.value}`}
+                            className="break-all"
+                          >
+                            <span className="text-muted-foreground">
+                              {item.label}:{" "}
+                            </span>
+                            <code className="font-mono">{item.value}</code>
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                  <div className="flex gap-2 max-sm:w-full max-sm:*:flex-1">
+                    <Button
+                      variant="outline"
+                      disabled={busy === a.id}
+                      onClick={() => decide(a, false)}
+                    >
+                      <XIcon />
+                      {t("approvals.deny")}
+                    </Button>
+                    <Button
+                      disabled={busy === a.id}
+                      onClick={() => decide(a, true)}
+                    >
+                      <CheckIcon />
+                      {t("approvals.approve")}
+                    </Button>
+                  </div>
                 </div>
-                <div className="flex gap-2 max-sm:w-full max-sm:*:flex-1">
-                  <Button
-                    variant="outline"
-                    disabled={busy === a.id}
-                    onClick={() => decide(a, false)}
-                  >
-                    <XIcon />
-                    {t("approvals.deny")}
-                  </Button>
-                  <Button
-                    disabled={busy === a.id}
-                    onClick={() => decide(a, true)}
-                  >
-                    <CheckIcon />
-                    {t("approvals.approve")}
-                  </Button>
-                </div>
-              </div>
-              <CodeBlock value={argsText(a.args)} />
-            </li>
-          ))}
+                <CodeBlock value={argsText(a.args)} />
+              </li>
+            )
+          })}
         </ul>
       )}
 
@@ -207,8 +321,17 @@ export function Approvals({
                 key={a.id}
                 className="flex flex-wrap items-center gap-x-4 gap-y-1 px-5 py-3"
               >
-                <span className="min-w-0 flex-1 truncate font-mono text-xs">
-                  {a.exposedName}
+                <span className="flex min-w-0 flex-1 items-center gap-2">
+                  {a.kind === "admin_action" && (
+                    <StatusPill tone="neutral" dot={false}>
+                      {t("approvals.adminBadge")}
+                    </StatusPill>
+                  )}
+                  <span className="truncate font-mono text-xs">
+                    {a.kind === "admin_action" && isAdminActionKey(a.tool)
+                      ? `${t(`approvals.adminAction.${a.tool}`)} · ${a.project.name}`
+                      : a.exposedName}
+                  </span>
                 </span>
                 <span className="text-muted-foreground text-xs">
                   {a.tokenName} · {date(a.decidedAt ?? a.createdAt)}
