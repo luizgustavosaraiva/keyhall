@@ -11,6 +11,7 @@ import {
   notificationChannel,
   scriptVersion,
   secretVersion,
+  setting,
 } from "../db/schema.js"
 
 const oldKey = key()
@@ -79,6 +80,25 @@ db.transaction((tx) => {
           eq(secretVersion.version, v.version)
         )
       )
+      .run()
+  }
+  const emailRow = tx
+    .select()
+    .from(setting)
+    .where(eq(setting.key, "email"))
+    .get()
+  const emailVal = emailRow?.value as
+    | { provider?: string; from?: string; configEnc?: string }
+    | undefined
+  if (emailVal?.configEnc) {
+    tx.update(setting)
+      .set({
+        value: {
+          ...emailVal,
+          configEnc: encrypt(decrypt(emailVal.configEnc, oldKey), newKey),
+        },
+      })
+      .where(eq(setting.key, "email"))
       .run()
   }
 })

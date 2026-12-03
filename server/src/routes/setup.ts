@@ -5,6 +5,7 @@ import * as z from "zod"
 import { auth, googleLogin } from "../auth.js"
 import { db } from "../db/index.js"
 import { organization, user } from "../db/schema.js"
+import { emailConfigured } from "../email.js"
 import { slug } from "./admin.js"
 
 // First run: with no users in the database, the panel asks for name, e-mail and password, and
@@ -57,7 +58,11 @@ const setupInput = z.object({
 export const setup = new Hono()
   // Also tells the sign-in page which methods it offers.
   .get("/", async (c) =>
-    c.json({ needed: await needsSetup(), google: googleLogin })
+    c.json({
+      needed: await needsSetup(),
+      google: googleLogin,
+      emailOtp: emailConfigured(),
+    })
   )
   .post("/", async (c) => {
     if (running || !(await needsSetup()))

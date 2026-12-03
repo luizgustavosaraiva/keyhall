@@ -16,6 +16,7 @@ import {
   PlugIcon,
   PlusIcon,
   QrCodeIcon,
+  SettingsIcon,
   ShieldCheckIcon,
   SparklesIcon,
   SunIcon,
@@ -55,6 +56,7 @@ export type Page =
   | "team"
   | "approvals"
   | "activity"
+  | "settings"
 
 export type SidebarActions = {
   newOrg: () => void
@@ -199,7 +201,7 @@ export function AppSidebar({
   onViewChange: (view: View) => void
   page: Page
   onPageChange: (page: Page) => void
-  counts: Record<Exclude<Page, "activity">, number>
+  counts: Record<Exclude<Page, "activity" | "settings">, number>
   user: { name: string; email: string }
   actions: SidebarActions
 }) {
@@ -380,6 +382,12 @@ export function AppSidebar({
           count={counts.approvals || undefined}
           highlight={counts.approvals > 0}
           onClick={() => onPageChange("approvals")}
+        />
+        <NavItem
+          active={page === "settings"}
+          icon={<SettingsIcon />}
+          label={t("nav.settings")}
+          onClick={() => onPageChange("settings")}
         />
       </nav>
 

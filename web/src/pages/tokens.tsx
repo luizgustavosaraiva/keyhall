@@ -83,6 +83,7 @@ function snippet(
 export type MemberTokens = {
   id: string
   scopes: Pick<Scope, "id" | "name">[]
+  allowManualTokens?: boolean
 }
 
 export function Tokens({
@@ -254,16 +255,20 @@ export function Tokens({
   const expired = (tk: Token) =>
     !!tk.expiresAt && new Date(tk.expiresAt) < new Date()
 
+  const canCreate = member?.allowManualTokens !== false
+
   return (
     <>
       <PageHeader
         title={t("tokens.title")}
         description={t("tokens.description")}
         action={
-          <Button onClick={openCreate}>
-            <PlusIcon />
-            {t("tokens.new")}
-          </Button>
+          canCreate ? (
+            <Button onClick={openCreate}>
+              <PlusIcon />
+              {t("tokens.new")}
+            </Button>
+          ) : undefined
         }
       />
 
@@ -284,12 +289,16 @@ export function Tokens({
         <EmptyState
           icon={<KeyRoundIcon />}
           title={t("tokens.emptyTitle")}
-          description={t("tokens.emptyDescription")}
+          description={
+            canCreate ? t("tokens.emptyDescription") : t("tokens.oauthOnlyHint")
+          }
           action={
-            <Button variant="outline" onClick={openCreate}>
-              <PlusIcon />
-              {t("tokens.new")}
-            </Button>
+            canCreate ? (
+              <Button variant="outline" onClick={openCreate}>
+                <PlusIcon />
+                {t("tokens.new")}
+              </Button>
+            ) : undefined
           }
         />
       ) : (

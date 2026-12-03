@@ -321,6 +321,7 @@ describe("keyhall", () => {
     assert.deepEqual((await call("/api/setup")).json, {
       needed: true,
       google: true,
+      emailOtp: false,
     })
     const account = {
       name: "Test Admin",

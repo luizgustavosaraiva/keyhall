@@ -391,6 +391,46 @@ export class ApiError extends Error {
   }
 }
 
+export type EmailSetting = {
+  provider: "none" | "resend" | "smtp"
+  from: string
+  host: string
+  port: number
+  secure: boolean
+  user: string
+  hasSecret: boolean
+}
+
+export type MemberPolicy = {
+  allowManualTokens: boolean
+}
+
+export type InstanceSettings = {
+  stdio: boolean
+  email: EmailSetting
+  memberPolicy: MemberPolicy
+  env: {
+    betterAuthUrl: string
+    googleConfigured: boolean
+  }
+}
+
+export type MemberToken = {
+  id: string
+  name: string | null
+  start: string | null
+  ownerEmail: string
+  ownerName: string | null
+  target: { kind: "member" | "scope"; id: string }
+  targetName: string | null
+  mode: "tools" | "code"
+  audience: "mcp" | "rest" | "both"
+  oauth: boolean
+  lastRequest: string | null
+  expiresAt: string | null
+  createdAt: string
+}
+
 export type ApiClient = <T = void>(
   path: string,
   init?: { method?: string; body?: unknown }
