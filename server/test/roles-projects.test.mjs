@@ -355,6 +355,7 @@ describe("reusable roles/groups and project-level member access", () => {
         name: "alice-all",
         target: { kind: "member", id: alice.id },
         mode: "tools",
+        audience: "both",
       },
     })
     assert.equal(tokRes.status, 201, JSON.stringify(tokRes.json))
@@ -526,6 +527,7 @@ describe("reusable roles/groups and project-level member access", () => {
         name: "dave-member",
         target: { kind: "member", id: dave.id },
         mode: "tools",
+        audience: "both",
       },
     })
     assert.equal(tokRes.status, 201)

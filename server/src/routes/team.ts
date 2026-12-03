@@ -592,7 +592,7 @@ const tokenInput = z.object({
   }),
   expiresInDays: z.number().int().positive().optional(),
   mode: z.enum(["tools", "code"]).default("code"),
-  audience: z.enum(["mcp", "rest", "both"]).default("both"),
+  audience: z.enum(["mcp", "rest", "both"]).default("mcp"),
 })
 
 // The member's side: what was granted to them, and their own tokens within it.

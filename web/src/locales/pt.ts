@@ -916,4 +916,16 @@ export const pt: Record<keyof typeof en, string> = {
     "Isso desconecta imediatamente o cliente de {email}. Será necessário reautorizar para reconectar.",
   "tokens.oauthOnlyHint":
     "A criação de tokens manuais foi desativada pelo administrador. Conecte seu cliente MCP diretamente usando a URL acima via OAuth.",
+  "tokens.audience": "Destino do token",
+  "tokens.audienceMcp": "MCP",
+  "tokens.audienceRest": "REST",
+  "tokens.audienceBoth": "MCP + REST",
+  "tokens.audienceMcpHint":
+    "Para agentes de IA em /mcp. Bloqueado em /api/secrets (lê apenas segredos marcados como 'Legível por agentes' via MCP).",
+  "tokens.audienceRestHint":
+    "Para scripts e CI em /api/secrets e /api/proxy. Bloqueado em /mcp.",
+  "tokens.audienceBothHint":
+    "Permite /mcp e /api/secrets. Use apenas em automações confiáveis.",
+  "tokens.audienceRestWarning":
+    "Tokens com acesso REST podem ler todos os segredos alcançáveis em /api/secrets, mesmo os não marcados como 'Legível por agentes'.",
 }

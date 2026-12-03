@@ -132,7 +132,7 @@ const tokenInput = z.object({
   }),
   expiresInDays: z.number().int().positive().optional(),
   mode: z.enum(["tools", "code"]).default("tools"),
-  audience: z.enum(["mcp", "rest", "both"]).default("both"),
+  audience: z.enum(["mcp", "rest", "both"]).default("mcp"),
   rateLimitPerMin: rateLimitInput,
   adminPolicy: z.enum(["direct", "provisioner"]).optional(),
 })

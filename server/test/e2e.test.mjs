@@ -503,7 +503,11 @@ describe("keyhall", () => {
     const project = await call("/api/admin/tokens", {
       method: "POST",
       admin: true,
-      body: { name: "project", target: { kind: "project", id: "prj-default" } },
+      body: {
+        name: "project",
+        target: { kind: "project", id: "prj-default" },
+        audience: "both",
+      },
     })
     assert.equal(project.status, 201)
     tokens.project = project.json.key
@@ -525,7 +529,11 @@ describe("keyhall", () => {
     const scoped = await call("/api/admin/tokens", {
       method: "POST",
       admin: true,
-      body: { name: "bot", target: { kind: "scope", id: ids.scope } },
+      body: {
+        name: "bot",
+        target: { kind: "scope", id: ids.scope },
+        audience: "both",
+      },
     })
     tokens.scope = scoped.json.key
   })
@@ -1841,6 +1849,7 @@ describe("keyhall", () => {
         name: "ana",
         target: { kind: "member", id: memberId },
         mode: "tools",
+        audience: "both",
       },
     })
     assert.equal(created.status, 201, created.text)

@@ -45,6 +45,7 @@ import { useI18n } from "@/lib/i18n"
 
 type Level = Token["target"]["kind"]
 type Mode = Token["mode"]
+type Audience = NonNullable<Token["audience"]>
 type AdminPolicy = "direct" | "provisioner"
 type TokenKind = "data" | "admin"
 type Expiry = "never" | "30" | "90" | "365"
@@ -111,11 +112,13 @@ export function Tokens({
   const [level, setLevel] = useState<Level>("scope")
   const [expiry, setExpiry] = useState<Expiry>("never")
   const [mode, setMode] = useState<Mode>("code")
+  const [audience, setAudience] = useState<Audience>("mcp")
   const [shown, setShown] = useState<Snippet>("claude")
   const [pending, setPending] = useState(false)
   const [editingSettings, setEditingSettings] = useState<Token>()
   const [editAdminPolicy, setEditAdminPolicy] =
     useState<AdminPolicy>("provisioner")
+  const [editAudience, setEditAudience] = useState<Audience>("mcp")
   const orgScopes = scopes.filter((s) => s.orgId === org?.id)
   const viewScopes: Pick<Scope, "id" | "name">[] =
     member?.scopes ??
@@ -153,6 +156,7 @@ export function Tokens({
     )
     setExpiry("never")
     setMode("code")
+    setAudience("mcp")
     setShown("claude")
     setCreated(undefined)
     setCreating(true)
@@ -183,12 +187,12 @@ export function Tokens({
           target: { kind: level, id },
           expiresInDays: expiry === "never" ? undefined : Number(expiry),
           mode: isAdminToken ? "tools" : mode,
-          ...(isAdminToken ? { adminPolicy } : {}),
+          ...(isAdminToken ? { adminPolicy } : { audience }),
           rateLimitPerMin: member ? undefined : formRateLimit(form),
         },
       })
       setCreated({ key, admin: isAdminToken })
-      setShown("claude")
+      setShown(!isAdminToken && audience === "rest" ? "secrets" : "claude")
       reload()
     } catch (err) {
       toast.error((err as Error).message)
@@ -238,6 +242,7 @@ export function Tokens({
             }
           : {
               rateLimitPerMin,
+              audience: editAudience,
               approvalElicitation: form.has("approvalElicitation"),
             },
       })
@@ -338,6 +343,18 @@ export function Tokens({
                     {t("tokens.modeCode")}
                   </StatusPill>
                 )}
+                {!tk.adminPolicy && tk.audience && (
+                  <StatusPill
+                    tone={tk.audience === "mcp" ? "neutral" : "warning"}
+                    dot={false}
+                  >
+                    {tk.audience === "mcp"
+                      ? t("tokens.audienceMcp")
+                      : tk.audience === "rest"
+                        ? t("tokens.audienceRest")
+                        : t("tokens.audienceBoth")}
+                  </StatusPill>
+                )}
                 {tk.rateLimitPerMin != null && (
                   <StatusPill tone="neutral" dot={false}>
                     <GaugeIcon className="size-3" />
@@ -385,6 +402,7 @@ export function Tokens({
                     <DropdownMenuItem
                       onClick={() => {
                         setEditAdminPolicy(tk.adminPolicy ?? "provisioner")
+                        setEditAudience(tk.audience ?? "mcp")
                         setEditingSettings(tk)
                       }}
                     >
@@ -627,23 +645,55 @@ export function Tokens({
                     </FieldDescription>
                   </Field>
                 ) : (
-                  <Field>
-                    <FieldLabel>{t("tokens.mode")}</FieldLabel>
-                    <Segmented
-                      aria-label={t("tokens.mode")}
-                      value={mode}
-                      onChange={setMode}
-                      options={[
-                        { value: "code", label: t("tokens.modeCode") },
-                        { value: "tools", label: t("tokens.modeTools") },
-                      ]}
-                    />
-                    <FieldDescription>
-                      {mode === "code"
-                        ? t("tokens.modeCodeHint")
-                        : t("tokens.modeToolsHint")}
-                    </FieldDescription>
-                  </Field>
+                  <>
+                    <Field>
+                      <FieldLabel>{t("tokens.audience")}</FieldLabel>
+                      <Segmented
+                        aria-label={t("tokens.audience")}
+                        value={audience}
+                        onChange={setAudience}
+                        options={[
+                          { value: "mcp", label: t("tokens.audienceMcp") },
+                          { value: "rest", label: t("tokens.audienceRest") },
+                          { value: "both", label: t("tokens.audienceBoth") },
+                        ]}
+                      />
+                      <FieldDescription>
+                        {
+                          {
+                            mcp: t("tokens.audienceMcpHint"),
+                            rest: t("tokens.audienceRestHint"),
+                            both: t("tokens.audienceBothHint"),
+                          }[audience]
+                        }
+                      </FieldDescription>
+                    </Field>
+                    {audience !== "mcp" && (
+                      <p className="bg-warning/12 dark:text-warning flex gap-2 rounded-xl px-3 py-2 text-xs text-amber-800">
+                        <ShieldAlertIcon className="size-4 shrink-0" />
+                        {t("tokens.audienceRestWarning")}
+                      </p>
+                    )}
+                    {audience !== "rest" && (
+                      <Field>
+                        <FieldLabel>{t("tokens.mode")}</FieldLabel>
+                        <Segmented
+                          aria-label={t("tokens.mode")}
+                          value={mode}
+                          onChange={setMode}
+                          options={[
+                            { value: "code", label: t("tokens.modeCode") },
+                            { value: "tools", label: t("tokens.modeTools") },
+                          ]}
+                        />
+                        <FieldDescription>
+                          {mode === "code"
+                            ? t("tokens.modeCodeHint")
+                            : t("tokens.modeToolsHint")}
+                        </FieldDescription>
+                      </Field>
+                    )}
+                  </>
                 )}
                 {!member && <RateLimitField id="t-create-limit" />}
                 <Field>
@@ -724,21 +774,45 @@ export function Tokens({
                   </FieldDescription>
                 </Field>
               ) : (
-                <Field orientation="horizontal">
-                  <Checkbox
-                    id="t-approval-elicitation"
-                    name="approvalElicitation"
-                    defaultChecked={editingSettings.approvalElicitation}
-                  />
-                  <div className="flex flex-col gap-0.5">
-                    <FieldLabel htmlFor="t-approval-elicitation">
-                      {t("tokens.approvalElicitation")}
-                    </FieldLabel>
+                <>
+                  <Field>
+                    <FieldLabel>{t("tokens.audience")}</FieldLabel>
+                    <Segmented
+                      aria-label={t("tokens.audience")}
+                      value={editAudience}
+                      onChange={setEditAudience}
+                      options={[
+                        { value: "mcp", label: t("tokens.audienceMcp") },
+                        { value: "rest", label: t("tokens.audienceRest") },
+                        { value: "both", label: t("tokens.audienceBoth") },
+                      ]}
+                    />
                     <FieldDescription>
-                      {t("tokens.approvalElicitationHelp")}
+                      {
+                        {
+                          mcp: t("tokens.audienceMcpHint"),
+                          rest: t("tokens.audienceRestHint"),
+                          both: t("tokens.audienceBothHint"),
+                        }[editAudience]
+                      }
                     </FieldDescription>
-                  </div>
-                </Field>
+                  </Field>
+                  <Field orientation="horizontal">
+                    <Checkbox
+                      id="t-approval-elicitation"
+                      name="approvalElicitation"
+                      defaultChecked={editingSettings.approvalElicitation}
+                    />
+                    <div className="flex flex-col gap-0.5">
+                      <FieldLabel htmlFor="t-approval-elicitation">
+                        {t("tokens.approvalElicitation")}
+                      </FieldLabel>
+                      <FieldDescription>
+                        {t("tokens.approvalElicitationHelp")}
+                      </FieldDescription>
+                    </div>
+                  </Field>
+                </>
               )}
               <DialogFooter>
                 <Button

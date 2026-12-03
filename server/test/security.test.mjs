@@ -321,6 +321,22 @@ describe("security hardening", () => {
     assert.ok(text.includes("AGENT_KEY"))
     assert.ok(!text.includes("HIDDEN_KEY"))
 
+    // Manual token created without explicit audience defaults to "mcp" and is blocked on /api/secrets.
+    const defaultManual = await call("/api/admin/tokens", {
+      method: "POST",
+      admin: true,
+      body: {
+        name: "Default Manual",
+        target: { kind: "project", id: projectId },
+      },
+    })
+    assert.equal(defaultManual.status, 201)
+    assert.equal(
+      (await call("/api/secrets/HIDDEN_KEY", { token: defaultManual.json.key }))
+        .status,
+      403
+    )
+
     // Manual REST-only token can read /api/secrets but is rejected on /mcp.
     const createdRest = await call("/api/admin/tokens", {
       method: "POST",
