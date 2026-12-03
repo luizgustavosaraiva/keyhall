@@ -288,6 +288,8 @@ export type Token = {
   target: { kind: "org" | "project" | "scope" | "member"; id: string }
   // "code": the client sees search and execute (Code Mode); "tools": every tool.
   mode: "tools" | "code"
+  // Where a data-plane token may be used: MCP (/mcp), REST (/api/secrets), or both.
+  audience?: "mcp" | "rest" | "both"
   // Non-null for control-plane Admin MCP tokens (/mcp/admin).
   adminPolicy?: "direct" | "provisioner" | null
   rateLimitPerMin?: number | null

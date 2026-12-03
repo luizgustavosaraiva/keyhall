@@ -907,4 +907,16 @@ export const en = {
     "This immediately disconnects {email}'s client. They will need to re-authorize to reconnect.",
   "tokens.oauthOnlyHint":
     "Manual token creation is disabled by your administrator. Connect your MCP client directly using the endpoint URL above via OAuth.",
+  "tokens.audience": "Token audience",
+  "tokens.audienceMcp": "MCP",
+  "tokens.audienceRest": "REST",
+  "tokens.audienceBoth": "MCP + REST",
+  "tokens.audienceMcpHint":
+    "For AI agents on /mcp. Cannot read /api/secrets (only secrets marked Readable by agents via MCP tools).",
+  "tokens.audienceRestHint":
+    "For scripts and CI on /api/secrets and /api/proxy. Rejected on /mcp.",
+  "tokens.audienceBothHint":
+    "Allows both /mcp and /api/secrets. Use only for trusted automation.",
+  "tokens.audienceRestWarning":
+    "Tokens with REST audience can read every reachable secret via /api/secrets, including secrets not marked Readable by agents.",
 } as const

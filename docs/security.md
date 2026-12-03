@@ -35,9 +35,10 @@ reference a secret.
 - **A token** reaches only its organization, project or scope (a member's: their grants). Within that reach, it can call
   tools, use the proxy for API connections (subject to the same operation allow-list and approval rules as MCP), and read
   secrets according to its **audience** (`mcp`, `rest`, or `both`):
-  - Tokens issued through MCP OAuth default to `audience: "mcp"` and are rejected (`403`) on `/api/secrets`; they can only
-    read secrets marked **"Readable by agents"** through MCP tools.
-  - Tokens with `audience: "rest"` are rejected (`403`) on `/mcp`.
+  - Both OAuth MCP tokens and newly created manual tokens default to `audience: "mcp"` and are rejected (`403`) on
+    `/api/secrets`; they can only read secrets marked **"Readable by agents"** through MCP tools.
+  - Tokens with `audience: "rest"` can read all reachable secrets via `/api/secrets` (for CI/scripts) and are rejected
+    (`403`) on `/mcp`. Only grant `rest` or `both` to trusted automation, not interactive AI agents.
 - **Upstream credentials never reach consumers.** A consumer sees tool names and results, not
   the OAuth token or API key keyhall used. API requests and `/api/proxy` follow only same-origin
   redirects so custom auth headers (such as `X-API-Key`) never leak to another origin.
@@ -87,9 +88,12 @@ on Linux any process running under the same UID (`node`) can read the container'
 process environment variables remain visible even after `process.env` is cleared at startup).
 
 If you run local connections, prefer supplying `KEYHALL_ENCRYPTION_KEY_FILE` and
-`BETTER_AUTH_SECRET_FILE` (e.g. Docker secrets) and treat adding a local connection like
-installing software on the server: use only packages you trust, from their official source. If
-you don't need local connections, disable them with `KEYHALL_ALLOW_STDIO=false`.
+`BETTER_AUTH_SECRET_FILE` (e.g. Docker secrets) so keys do not appear in `/proc/1/environ`.
+Note that because the child process runs under the same UID (`node`), it can still read files
+accessible to `node` (including mounted key files and `keyhall.db`). Complete isolation requires
+running `stdio` servers under a separate UID or container; otherwise treat adding a local
+connection like installing software on the server and use only packages you trust. If you don't
+need local connections, disable them with `KEYHALL_ALLOW_STDIO=false`.
 
 ## Admin MCP (`/mcp/admin`) guardrails
 
