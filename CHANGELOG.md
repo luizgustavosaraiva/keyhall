@@ -4,6 +4,56 @@ All notable changes to keyhall are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0] - 2026-12-02
+
+### Added
+
+- **Control-Plane MCP (`/mcp/admin`)**: dedicated admin MCP endpoint with control/data plane token
+  isolation, `direct` and `provisioner` policies, human approvals for sensitive control-plane
+  actions (`stdio`, custom URLs, scope changes, connection deletion), anti-SSRF validation for
+  custom URLs, and out-of-band credential handoff (`credentialsPending` → `/#connections?setup=<id>`).
+- **Versioned Custom Tools (TypeScript / QuickJS)**: write, version and roll back custom script
+  tools running in a sandboxed QuickJS WebAssembly runtime with allowlisted outbound HTTP and
+  isolated vault references.
+- **KeyHall CLI package & MCP Tasks**: standalone CLI entry point and background MCP task
+  execution with approval suspension and per-token cancellation isolation.
+- **MCP Audit Log & per-token rate limits**: structured audit trail with argument redaction and
+  configurable per-token calls-per-minute limits.
+- **Conditional tool approvals & interactive channels**: typed argument conditions (`exists`, `eq`,
+  `neq`, `contains`, `regex`, `gt`, `lt`), MCP Elicitation delegation, and interactive Telegram and
+  Slack approval callbacks.
+- **Federated Skills & Resources**: federates skills and resources exposed by authorized upstream
+  MCP connections alongside locally managed skills.
+- **Repository governance**: added `.github/CODEOWNERS` for security-critical server and workflow
+  paths.
+
+### Fixed
+
+- **Reauthentication handling when listing connection tools**: `GET /api/admin/connections/:id/tools`
+  now returns structured `409` (`reauth_required` / `not_connected`) or `502` (`upstream_error`)
+  responses instead of HTTP `500`, updates connection status to `error` on auth failure, and
+  displays clear status indicators and a shortcut to **Connections** in the Team and Scopes pickers.
+- **Login-resilient OAuth callback**: `/api/oauth/callback` redirects unauthenticated admins to
+  `/login?next=...` (validated to internal relative paths only) and completes authorization after
+  sign-in.
+
+### Security
+
+- **Token audience isolation**: data-plane tokens carry an `audience` (`mcp` | `rest` | `both`).
+  MCP OAuth tokens default to `mcp` and are rejected (`403`) on `/api/secrets` so they can only
+  read secrets marked "Readable by agents" via MCP; `rest`-only tokens are rejected (`403`) on `/mcp`.
+- **Approval enforcement on `/api/proxy`**: `/api/proxy/*` now enforces configured `approvalRules` /
+  `approvalTools` (returning `403` with `approvalId` until approved) and blocks spec-less proxy
+  calls when approval rules exist.
+- **File-based master secrets (`*_FILE`)**: added support for `KEYHALL_ENCRYPTION_KEY_FILE` and
+  `BETTER_AUTH_SECRET_FILE` (e.g. Docker secrets), cached at startup and scrubbed from `process.env`.
+- **CSRF defense on cookie-authenticated routes**: enforced `Origin` / `Referer` + `Sec-Fetch-Site`
+  checks and `Content-Type: application/json` on mutating requests in `requireAdmin` and `requireUser`.
+- **Same-origin redirect enforcement**: API operations and `/api/proxy` follow only same-origin
+  redirects so custom auth headers (such as `X-API-Key`) cannot leak across origins.
+- **Release audit gate**: added `pnpm audit --prod --audit-level high` to the release workflow and
+  updated transitive `cross-spawn` to `^7.1.0`.
+
 ## [0.3.1] - 2026-11-29
 
 ### Added

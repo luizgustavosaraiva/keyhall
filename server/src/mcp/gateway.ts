@@ -841,7 +841,7 @@ function registerSkillHandlers(server: Server) {
 
 function buildServer() {
   const server = new Server(
-    { name: "keyhall", version: "0.3.1" },
+    { name: "keyhall", version: "0.4.0" },
     {
       capabilities: {
         tools: {},
