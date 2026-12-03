@@ -540,6 +540,18 @@ export const en = {
   "vault.viaPanel": "Panel",
   "connections.connecting": "Connecting {name}…",
   "connections.connectingShort": "Connecting…",
+  "connections.credentialsApiKey": "API key / secret",
+  "connections.credentialsDescription":
+    "Complete credentials securely in the panel. Values are encrypted in the project vault and linked via {{secret:...}} — agents never see plaintext keys.",
+  "connections.credentialsEnvKey": "Environment variable name",
+  "connections.credentialsGetKey": "Get credentials from provider",
+  "connections.credentialsHeader": "Header name",
+  "connections.credentialsPrefix": "Prefix",
+  "connections.credentialsSaveConnect": "Save to vault & connect",
+  "connections.credentialsSaved": "{name} connected",
+  "connections.credentialsTitle": "Complete credentials for {name}",
+  "connections.credentialsVaultHint":
+    "Saved encrypted in the project vault and referenced automatically by this connection.",
   "connections.redirecting": "Opening the {name} authorization page…",
   "connections.restarting": "Restarting {name}…",
   "connections.restartingShort": "Restarting…",

@@ -80,9 +80,9 @@ function savedView(orgs: Org[]): View | null {
   }
 }
 
-// Current page in the hash (#scopes), for the browser's back button and direct links.
+// Current page in the hash (#scopes, #connections?setup=<id>), for the browser's back button and direct links.
 const readPage = (): Page => {
-  const hash = window.location.hash.slice(1) as Page
+  const hash = window.location.hash.slice(1).split("?")[0] as Page
   return pages.includes(hash) ? hash : "connections"
 }
 

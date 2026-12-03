@@ -8,6 +8,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { after, before, describe, test } from "node:test"
 import { fileURLToPath } from "node:url"
+import { safeNextPath } from "../../web/src/lib/safe-next.ts"
 import {
   assertSafeCustomUrl,
   isBlockedIp,
@@ -121,6 +122,31 @@ const oauthMcpServer = createServer(async (req, res) => {
     )
     return
   }
+  if (url.pathname === "/oauth/token" && req.method === "POST") {
+    let raw = ""
+    for await (const chunk of req) raw += chunk
+    const form = new URLSearchParams(raw)
+    if (form.get("code") !== "good-oauth-code") {
+      res.statusCode = 400
+      res.setHeader("content-type", "application/json")
+      res.end(JSON.stringify({ error: "invalid_grant" }))
+      return
+    }
+    res.setHeader("content-type", "application/json")
+    res.end(
+      JSON.stringify({
+        access_token: "at-oauth-ok",
+        token_type: "Bearer",
+        expires_in: 3600,
+      })
+    )
+    return
+  }
+  if (req.headers.authorization === "Bearer at-oauth-ok") {
+    res.setHeader("content-type", "application/json")
+    res.end(JSON.stringify({ jsonrpc: "2.0", id: 1, result: { tools: [] } }))
+    return
+  }
   res.statusCode = 401
   res.setHeader(
     "www-authenticate",
@@ -132,7 +158,14 @@ const oauthMcpServer = createServer(async (req, res) => {
 async function callAt(
   origin,
   path,
-  { method = "GET", body, token, adminCookie, headers = {} } = {}
+  {
+    method = "GET",
+    body,
+    token,
+    adminCookie,
+    headers = {},
+    redirect = "follow",
+  } = {}
 ) {
   const h = { ...headers }
   if (body !== undefined) h["content-type"] = "application/json"
@@ -144,6 +177,7 @@ async function callAt(
   const res = await fetch(origin + path, {
     method,
     headers: h,
+    redirect,
     body: body === undefined ? undefined : JSON.stringify(body),
   })
   const text = await res.text()
@@ -302,6 +336,37 @@ describe("Admin MCP Anti-SSRF unit checks", () => {
       if (prevAllow === undefined) delete process.env.KEYHALL_SSRF_ALLOW_HOSTS
       else process.env.KEYHALL_SSRF_ALLOW_HOSTS = prevAllow
     }
+  })
+
+  test("P6.3 Criterion 2: safeNextPath blocks open redirects and allows internal relative paths", () => {
+    for (const bad of [
+      "https://evil.example",
+      "http://evil.example/api/oauth/callback",
+      "//evil.example",
+      "//evil.example/api/oauth/callback",
+      "/\\evil.example",
+      "javascript:alert(1)",
+      "api/oauth/callback",
+      "/api/oauth/callback?a=1\r\nSet-Cookie:evil=1",
+      "",
+      null,
+      undefined,
+    ]) {
+      assert.equal(
+        safeNextPath(bad),
+        null,
+        `expected safeNextPath(${JSON.stringify(bad)}) to return null`
+      )
+    }
+
+    assert.equal(
+      safeNextPath("/api/oauth/callback?code=abc&state=xyz"),
+      "/api/oauth/callback?code=abc&state=xyz"
+    )
+    assert.equal(
+      safeNextPath("/#connections?setup=conn-123"),
+      "/#connections?setup=conn-123"
+    )
   })
 })
 
@@ -1424,6 +1489,201 @@ describe("Admin MCP Control Plane (/mcp/admin) — P6.1 & P6.2", () => {
       (await mcpAt("/mcp/admin", memberTokenRes.json.key, "tools/list")).status,
       403
     )
+
+    // Save memberHeaders for P6.3 Criterion 4 test below
+    tokens.memberCookie = memberHeaders.cookie
+  })
+
+  test("P6.3 Criterion 1 & 4: /api/oauth/callback redirects unauthenticated admin to /login?next=..., completes post-login, and returns 403 for members", async () => {
+    // 1) Invalid state without session -> 302 /?oauth=estado-invalido
+    const badState = await call(
+      "/api/oauth/callback?code=abc&state=bogus.state",
+      {
+        redirect: "manual",
+      }
+    )
+    assert.equal(badState.status, 302)
+    assert.equal(badState.headers.get("location"), "/?oauth=estado-invalido")
+
+    // 2) Obtain valid OAuth authorizationUrl & state for mock-oauth-a
+    const val = await adminCall(
+      tokens.adminProjA,
+      "admin__validate_connection",
+      { connectionId: ids.oauthConnA }
+    )
+    assert.equal(val.isError, false)
+    assert.equal(val.parsed.status, "authorize")
+    const validState = new URL(val.parsed.authorizationUrl).searchParams.get(
+      "state"
+    )
+    assert.ok(validState)
+
+    // 3) Member with valid state receives 403 and tokens/status are NOT altered
+    const memberCallback = await call(
+      `/api/oauth/callback?code=good-oauth-code&state=${encodeURIComponent(validState)}`,
+      {
+        headers: { cookie: tokens.memberCookie, origin: base },
+        redirect: "manual",
+      }
+    )
+    assert.equal(memberCallback.status, 403)
+    const connAfterMember = (
+      await call("/api/admin/connections", { admin: true })
+    ).json.find((c) => c.id === ids.oauthConnA)
+    assert.equal(connAfterMember.status, "pending")
+
+    // 4) Unauthenticated request with valid state -> 302 /login?next=/api/oauth/callback?...
+    const unauthCallback = await call(
+      `/api/oauth/callback?code=good-oauth-code&state=${encodeURIComponent(validState)}`,
+      { redirect: "manual" }
+    )
+    assert.equal(unauthCallback.status, 302)
+    const location = unauthCallback.headers.get("location")
+    assert.ok(
+      location?.startsWith("/login?next="),
+      `unexpected location: ${location}`
+    )
+    const nextPath = new URL(location, base).searchParams.get("next")
+    assert.ok(nextPath?.startsWith("/api/oauth/callback?"))
+    assert.equal(safeNextPath(nextPath), nextPath)
+
+    // 5) After admin logs in and follows `next`, OAuth exchange completes and connection becomes connected
+    const postLoginCallback = await call(nextPath, {
+      admin: true,
+      redirect: "manual",
+    })
+    assert.equal(postLoginCallback.status, 302)
+    assert.equal(
+      postLoginCallback.headers.get("location"),
+      "/?oauth=ok&conexao=mock-oauth-a"
+    )
+    const connConnected = (
+      await call("/api/admin/connections", { admin: true })
+    ).json.find((c) => c.id === ids.oauthConnA)
+    assert.equal(connConnected.status, "connected")
+
+    const audit = (await call("/api/admin/audit", { admin: true })).json
+    assert.ok(
+      audit.items.some(
+        (i) =>
+          i.tool === "admin__oauth_handoff_completed" &&
+          i.connectionSlug === "mock-oauth-a" &&
+          i.status === "ok"
+      )
+    )
+  })
+
+  test("P6.3 Criterion 3: credentialsPending creates pending connection, returns setupUrl, fires connection.credentials_needed, and completes via vault handoff", async () => {
+    const hooksBefore = webhooks.length
+
+    // 1) Catalog API-key service (`render`) created with credentialsPending: true via provisioner token
+    const pendingRender = await adminCall(
+      tokens.adminProjA,
+      "admin__create_connection",
+      {
+        projectId: ids.projA,
+        slug: "render-handoff",
+        name: "Render Handoff",
+        fromCatalog: "render",
+        credentialsPending: true,
+        notify: true,
+      }
+    )
+    assert.equal(pendingRender.isError, false, pendingRender.text)
+    assert.equal(pendingRender.parsed.status, "awaiting_credentials")
+    assert.equal(pendingRender.parsed.connection.status, "pending")
+    const renderId = pendingRender.parsed.connection.id
+    const expectedRenderSetup = `${base}/#connections?setup=${renderId}`
+    assert.equal(pendingRender.parsed.setupUrl, expectedRenderSetup)
+
+    // Verify webhook notification `connection.credentials_needed` fired with setupUrl & no secrets
+    await waitFor(
+      () =>
+        webhooks
+          .slice(hooksBefore)
+          .some((w) => w.body?.event === "connection.credentials_needed"),
+      "credentials_needed webhook"
+    )
+    const credWebhook = webhooks
+      .slice(hooksBefore)
+      .find((w) => w.body?.event === "connection.credentials_needed")
+    assert.equal(credWebhook.body.connection.id, renderId)
+    assert.equal(credWebhook.body.setupUrl, expectedRenderSetup)
+
+    // Calling admin__validate_connection while credentials are missing returns awaiting_credentials
+    const valPendingRender = await adminCall(
+      tokens.adminProjA,
+      "admin__validate_connection",
+      { connectionId: renderId }
+    )
+    assert.equal(valPendingRender.isError, false)
+    assert.equal(valPendingRender.parsed.status, "awaiting_credentials")
+    assert.equal(valPendingRender.parsed.setupUrl, expectedRenderSetup)
+
+    // 2) Full end-to-end handoff completion on a local API connection (direct token)
+    const pendingApi = await adminCall(
+      tokens.adminOrg1,
+      "admin__create_connection",
+      {
+        projectId: ids.projA,
+        slug: "handoff-api",
+        name: "Handoff API",
+        kind: "api",
+        url: apiBase,
+        specUrl: `${apiBase}/openapi.json`,
+        credentialsPending: true,
+        notify: false,
+      }
+    )
+    assert.equal(pendingApi.isError, false, pendingApi.text)
+    assert.equal(pendingApi.parsed.status, "awaiting_credentials")
+    const handoffApiId = pendingApi.parsed.connection.id
+    assert.equal(pendingApi.parsed.connection.status, "pending")
+    assert.equal(pendingApi.parsed.connection.hasSecret, false)
+
+    // Member cannot complete credentials handoff -> 403
+    const memberCred = await call(
+      `/api/admin/connections/${handoffApiId}/credentials`,
+      {
+        method: "POST",
+        headers: { cookie: tokens.memberCookie, origin: base },
+        body: { secret: "member-should-fail" },
+      }
+    )
+    assert.equal(memberCred.status, 403)
+
+    // Admin completes handoff: saves secret in vault, links {{secret:...}}, connects & audits
+    const handoffValue = ["handoff", "val", "test"].join("-")
+    const completed = await call(
+      `/api/admin/connections/${handoffApiId}/credentials`,
+      {
+        method: "POST",
+        admin: true,
+        body: { secret: handoffValue },
+      }
+    )
+    assert.equal(completed.status, 200, completed.text)
+    assert.equal(completed.json.connectResult.status, "connected")
+    assert.equal(completed.json.connection.status, "connected")
+    assert.match(
+      completed.json.connection.secretRef ?? "",
+      /^\{\{secret:[A-Z0-9_]+\}\}$/
+    )
+
+    // Secret exists in project vault
+    const secrets = (await call("/api/admin/secrets", { admin: true })).json
+    assert.ok(secrets.some((s) => s.name === "HANDOFF_API_API_KEY"))
+
+    // Audit Log recorded completion without leaking secret value
+    const audit = (await call("/api/admin/audit", { admin: true })).json
+    const handoffAudit = audit.items.find(
+      (i) =>
+        i.tool === "admin__credentials_handoff_completed" &&
+        i.connectionSlug === "handoff-api"
+    )
+    assert.ok(handoffAudit)
+    assert.equal(handoffAudit.status, "ok")
+    assert.ok(!(handoffAudit.argsSummary ?? "").includes(handoffValue))
   })
 })
 

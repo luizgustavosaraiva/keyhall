@@ -5,9 +5,15 @@ import * as z from "zod"
 import { fetchSpec, operations, parseSpec } from "../api/openapi.js"
 import { rulesFor } from "../approval-rules.js"
 import { catalogEntry } from "../catalog.js"
-import { decrypt, encrypt } from "../crypto.js"
+import { decrypt, encrypt, seal } from "../crypto.js"
 import { db } from "../db/index.js"
-import { connection, project } from "../db/schema.js"
+import {
+  connection,
+  project,
+  secret,
+  secretVersion,
+  toolCall,
+} from "../db/schema.js"
 import {
   ConnectionOAuthProvider,
   type StoredClientInfo,
@@ -22,7 +28,7 @@ import {
   nativeFeatures,
 } from "../native/oauth2.js"
 import type { NativePlugin } from "../native/types.js"
-import { missingRefs } from "../secrets/store.js"
+import { missingRefs, SECRET_NAME } from "../secrets/store.js"
 
 export class ServiceError extends Error {
   constructor(
@@ -589,6 +595,447 @@ export async function deleteConnection(id: string) {
     .where(eq(connection.id, id))
     .returning({ id: connection.id })
   return res.length > 0
+}
+
+/**
+ * Returns true if the connection is still missing required credentials (API key,
+ * catalog-required header/OAuth client, stdio required env secret, or native fields).
+ */
+export function connectionNeedsCredentials(conn: ConnectionRow): boolean {
+  if (conn.kind === "api") {
+    return !conn.secretEnc
+  }
+  if (conn.kind === "mcp") {
+    if (!conn.plugin) return false
+    const entry = catalogEntry(conn.plugin)
+    if (entry?.connect.kind !== "mcp") return false
+    const headers = decrypt<Record<string, string>>(conn.secretEnc) ?? {}
+    if ("key" in entry.connect && !entry.connect.key.optional) {
+      const headerKey = entry.connect.key.header.toLowerCase()
+      const hasRequiredHeader = Object.entries(headers).some(
+        ([k, v]) => k.toLowerCase() === headerKey && v.trim().length > 0
+      )
+      if (!hasRequiredHeader) return true
+    }
+    if (entry.connect.oauthClient && !conn.clientInfoEnc) return true
+    return false
+  }
+  if (conn.kind === "stdio") {
+    if (!conn.plugin) return false
+    const entry = catalogEntry(conn.plugin)
+    if (entry?.connect.kind !== "stdio") return false
+    const env = decrypt<Record<string, string>>(conn.secretEnc) ?? {}
+    return !(env[entry.connect.key.env] ?? "").trim()
+  }
+  if (conn.kind === "native") {
+    const plugin = plugins[conn.config?.native ?? ""]
+    if (!plugin) return false
+    const stored = decrypt<Record<string, string>>(conn.secretEnc) ?? {}
+    return fieldErrors(plugin, stored).length > 0
+  }
+  return false
+}
+
+export type PendingConnectionInput =
+  | {
+      kind: "mcp"
+      projectId: string
+      slug: string
+      name: string
+      url: string
+      plugin?: string
+      headers?: Record<string, string>
+    }
+  | {
+      kind: "api"
+      projectId: string
+      slug: string
+      name: string
+      url: string
+      specUrl?: string
+      authHeader?: string
+      authPrefix?: string
+    }
+  | {
+      kind: "stdio"
+      projectId: string
+      slug: string
+      name: string
+      command: string
+      args?: string[]
+      env?: Record<string, string>
+      plugin?: string
+    }
+  | {
+      kind: "native"
+      projectId: string
+      slug: string
+      name: string
+      native: string
+      features?: string[]
+      plugin?: string
+    }
+
+/**
+ * Creates a connection in `status: "pending"` without attempting to connect,
+ * used for out-of-band credential handoff via Admin MCP.
+ */
+export async function createPendingConnection(
+  data: PendingConnectionInput
+): Promise<{ connection: PublicConnection; row: ConnectionRow }> {
+  if (data.kind === "stdio" && !stdioAllowed)
+    throw new ServiceError(
+      403,
+      "local connections are disabled (KEYHALL_ALLOW_STDIO=false)"
+    )
+  const [dup] = await db
+    .select({ id: connection.id })
+    .from(connection)
+    .where(
+      and(
+        eq(connection.projectId, data.projectId),
+        eq(connection.slug, data.slug)
+      )
+    )
+  if (dup)
+    throw new ServiceError(
+      409,
+      `a connection with identifier ${data.slug} already exists in this project`
+    )
+
+  if (data.kind === "mcp" && data.headers) {
+    const missing = badRefs(Object.values(data.headers), data.projectId)
+    if (missing.length) throw new ServiceError(400, refError(missing))
+  }
+  if (data.kind === "stdio" && data.env) {
+    const missing = badRefs(Object.values(data.env), data.projectId)
+    if (missing.length) throw new ServiceError(400, refError(missing))
+  }
+
+  let insertValues: typeof connection.$inferInsert
+  if (data.kind === "api") {
+    insertValues = {
+      id: randomUUID(),
+      projectId: data.projectId,
+      slug: data.slug,
+      name: data.name,
+      kind: "api",
+      url: data.url,
+      specUrl: data.specUrl ?? null,
+      authHeader: data.authHeader ?? "Authorization",
+      authPrefix: data.authPrefix ?? "Bearer ",
+      secretEnc: null,
+      status: "pending",
+    }
+  } else if (data.kind === "stdio") {
+    const args = data.args ?? []
+    const env = data.env ?? {}
+    insertValues = {
+      id: randomUUID(),
+      projectId: data.projectId,
+      slug: data.slug,
+      name: data.name,
+      kind: "stdio",
+      url: commandLine(data.command, args),
+      command: data.command,
+      args,
+      plugin: data.plugin ?? null,
+      secretEnc: Object.keys(env).length ? encrypt(env) : null,
+      status: "pending",
+    }
+  } else if (data.kind === "native") {
+    const plugin = plugins[data.native]
+    if (!plugin)
+      throw new ServiceError(400, `unknown native plugin: ${data.native}`)
+    const catalog = data.plugin ? catalogEntry(data.plugin) : undefined
+    const catalogFeatures =
+      catalog?.connect.kind === "native" ? catalog.connect.features : undefined
+    const on = knownFeatures(
+      plugin,
+      catalogFeatures ?? data.features ?? plugin.features.map((f) => f.id)
+    )
+    if (!on.length) throw new ServiceError(400, "choose at least one feature")
+    insertValues = {
+      id: randomUUID(),
+      projectId: data.projectId,
+      slug: data.slug,
+      name: data.name,
+      kind: "native",
+      url: nativeUrl(plugin, on),
+      plugin: data.plugin ?? null,
+      config: { native: data.native, features: on },
+      secretEnc: null,
+      status: "pending",
+    }
+  } else {
+    const headers = data.headers ?? {}
+    insertValues = {
+      id: randomUUID(),
+      projectId: data.projectId,
+      slug: data.slug,
+      name: data.name,
+      kind: "mcp",
+      url: data.url,
+      plugin: data.plugin ?? null,
+      secretEnc: Object.keys(headers).length ? encrypt(headers) : null,
+      status: "pending",
+    }
+  }
+
+  const [row] = await db.insert(connection).values(insertValues).returning()
+  return { connection: publicConnection(row), row }
+}
+
+function sanitizeSecretName(raw: string): string {
+  const cleaned = raw
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9_]+/g, "_")
+    .replace(/^_+|_+$/g, "")
+  const safe = /^[A-Z_]/.test(cleaned) ? cleaned : `KEY_${cleaned || "SECRET"}`
+  if (!SECRET_NAME.test(safe))
+    throw new ServiceError(400, `invalid secret name: ${raw}`)
+  return safe
+}
+
+// Saves (or rotates) a secret in the connection's project vault and returns its {{secret:NAME}} ref.
+function upsertProjectSecret(
+  projectId: string,
+  name: string,
+  value: string,
+  actor: string,
+  description: string
+): string {
+  const secretName = sanitizeSecretName(name)
+  const sealed = seal(value)
+  const existing = db
+    .select()
+    .from(secret)
+    .where(and(eq(secret.projectId, projectId), eq(secret.name, secretName)))
+    .get()
+  if (existing) {
+    const nextVersion = existing.version + 1
+    db.transaction((tx) => {
+      tx.insert(secretVersion)
+        .values({
+          secretId: existing.id,
+          version: nextVersion,
+          ...sealed,
+          createdBy: actor,
+        })
+        .run()
+      tx.update(secret)
+        .set({ version: nextVersion })
+        .where(eq(secret.id, existing.id))
+        .run()
+    })
+  } else {
+    const secretId = randomUUID()
+    db.transaction((tx) => {
+      tx.insert(secret)
+        .values({
+          id: secretId,
+          projectId,
+          name: secretName,
+          description,
+          agentAccess: false,
+        })
+        .run()
+      tx.insert(secretVersion)
+        .values({
+          secretId,
+          version: 1,
+          ...sealed,
+          createdBy: actor,
+        })
+        .run()
+    })
+  }
+  return `{{secret:${secretName}}}`
+}
+
+export const credentialsHandoffInput = z.object({
+  // For kind: "api" or single-key MCP header
+  secret: z.string().trim().min(1).optional(),
+  secretName: z.string().trim().min(1).optional(),
+  // Optional overrides for custom MCP header
+  headerName: z.string().trim().min(1).optional(),
+  headerPrefix: z.string().optional(),
+  // For MCP static OAuth client
+  clientId: z.string().trim().min(1).optional(),
+  clientSecret: z.string().trim().min(1).optional(),
+  // For kind: "stdio" env vars or kind: "native" fields
+  values: z.record(z.string().min(1), z.string().trim()).optional(),
+})
+
+/**
+ * Completes out-of-band credential setup for a pending connection:
+ * stores secret values encrypted in the project vault, updates the connection
+ * to use {{secret:NAME}} references, triggers connectConnection, and records an audit entry.
+ */
+export async function completeConnectionCredentials(
+  connectionId: string,
+  input: z.infer<typeof credentialsHandoffInput>,
+  actor: string
+): Promise<{ connection: PublicConnection; connectResult: ConnectResult }> {
+  const conn = await getConnection(connectionId)
+  if (!conn?.projectId) throw new ServiceError(404, "connection not found")
+  const projectId = conn.projectId
+  const desc = `Credential for ${conn.name}`
+  const slugPrefix = conn.slug.toUpperCase().replace(/[^A-Z0-9]+/g, "_")
+
+  const resolveOrStore = (val: string, defaultName: string) => {
+    const ref = asRef(val)
+    if (ref) {
+      const missing = badRefs([ref], projectId)
+      if (missing.length) throw new ServiceError(400, refError(missing))
+      return ref
+    }
+    return upsertProjectSecret(projectId, defaultName, val, actor, desc)
+  }
+
+  if (conn.kind === "api") {
+    if (!input.secret) throw new ServiceError(400, "secret is required")
+    const ref = resolveOrStore(
+      input.secret,
+      input.secretName ?? `${slugPrefix}_API_KEY`
+    )
+    await db
+      .update(connection)
+      .set({ secretEnc: encrypt(ref) })
+      .where(eq(connection.id, conn.id))
+  } else if (conn.kind === "mcp") {
+    const entry = conn.plugin ? catalogEntry(conn.plugin) : undefined
+    const mcpEntry = entry?.connect.kind === "mcp" ? entry.connect : undefined
+    const keySpec =
+      entry?.connect.kind === "mcp" && "key" in entry.connect
+        ? entry.connect.key
+        : undefined
+    const updates: Partial<typeof connection.$inferInsert> = {}
+
+    if (input.clientId || input.clientSecret) {
+      if (!input.clientId) throw new ServiceError(400, "clientId is required")
+      const vaultBase = mcpEntry?.oauthClient?.vaultName ?? slugPrefix
+      const clientIdRef = resolveOrStore(
+        input.clientId,
+        `${vaultBase}_CLIENT_ID`
+      )
+      const clientSecretRef = input.clientSecret
+        ? resolveOrStore(input.clientSecret, `${vaultBase}_CLIENT_SECRET`)
+        : undefined
+      updates.clientInfoEnc = encrypt({
+        client_id: clientIdRef,
+        ...(clientSecretRef ? { client_secret: clientSecretRef } : {}),
+        static: true,
+      } satisfies StoredClientInfo)
+    }
+
+    if (input.secret) {
+      const header = input.headerName ?? keySpec?.header ?? "Authorization"
+      const prefix = input.headerPrefix ?? keySpec?.prefix ?? "Bearer "
+      const ref = resolveOrStore(
+        input.secret,
+        input.secretName ?? `${slugPrefix}_API_KEY`
+      )
+      const existingHeaders =
+        decrypt<Record<string, string>>(conn.secretEnc) ?? {}
+      updates.secretEnc = encrypt({
+        ...existingHeaders,
+        [header]: `${prefix}${ref}`,
+      })
+      if (keySpec?.endpoint) updates.url = keySpec.endpoint
+    }
+
+    if (!Object.keys(updates).length)
+      throw new ServiceError(
+        400,
+        "provide secret or OAuth client credentials to complete setup"
+      )
+
+    await db.update(connection).set(updates).where(eq(connection.id, conn.id))
+  } else if (conn.kind === "stdio") {
+    const values = input.values ?? {}
+    if (!Object.keys(values).length)
+      throw new ServiceError(400, "provide at least one environment variable")
+    const existingEnv = decrypt<Record<string, string>>(conn.secretEnc) ?? {}
+    const nextEnv: Record<string, string> = { ...existingEnv }
+    for (const [k, v] of Object.entries(values)) {
+      if (!v) continue
+      nextEnv[k] = resolveOrStore(v, `${slugPrefix}_${k}`)
+    }
+    await db
+      .update(connection)
+      .set({ secretEnc: encrypt(nextEnv) })
+      .where(eq(connection.id, conn.id))
+  } else if (conn.kind === "native") {
+    const plugin = plugins[conn.config?.native ?? ""]
+    if (!plugin)
+      throw new ServiceError(
+        400,
+        `unknown native plugin: ${conn.config?.native}`
+      )
+    const values = input.values ?? {}
+    const existing = decrypt<Record<string, string>>(conn.secretEnc) ?? {}
+    const nextFields: Record<string, string> = { ...existing }
+    for (const field of plugin.fields) {
+      const provided = values[field.name]
+      if (!provided) continue
+      nextFields[field.name] = field.secret
+        ? resolveOrStore(provided, `${plugin.vaultName}_${field.vault}`)
+        : provided
+    }
+    const missingFields = fieldErrors(plugin, nextFields)
+    if (missingFields.length)
+      throw new ServiceError(400, `missing field: ${missingFields.join(", ")}`)
+    await db
+      .update(connection)
+      .set({ secretEnc: encrypt(nextFields) })
+      .where(eq(connection.id, conn.id))
+  }
+
+  const updatedRow = (await getConnection(conn.id)) ?? conn
+  const connectResult = await connectConnection(updatedRow, {
+    restartStdio: true,
+  })
+  const finalRow = (await getConnection(conn.id)) ?? updatedRow
+
+  // Record completion of credential handoff in the Audit Log (never logging secret values).
+  const proj = db
+    .select({ id: project.id, orgId: project.orgId })
+    .from(project)
+    .where(eq(project.id, projectId))
+    .get()
+  if (proj) {
+    try {
+      db.insert(toolCall)
+        .values({
+          id: randomUUID(),
+          orgId: proj.orgId,
+          projectId: proj.id,
+          tokenId: "panel-credentials",
+          tokenName: "Panel Credentials",
+          actor,
+          connectionId: finalRow.id,
+          connectionSlug: finalRow.slug,
+          tool: "admin__credentials_handoff_completed",
+          mode: "tools",
+          status: connectResult.status === "error" ? "error" : "ok",
+          durationMs: 0,
+          argsSummary: JSON.stringify({
+            connectionId: finalRow.id,
+            slug: finalRow.slug,
+            connectStatus: connectResult.status,
+          }),
+          errorMessage:
+            connectResult.status === "error" ? connectResult.error : null,
+        })
+        .run()
+    } catch (err) {
+      console.error("credentials handoff audit write failed:", err)
+    }
+  }
+
+  return { connection: publicConnection(finalRow), connectResult }
 }
 
 export async function listConnectionTools(conn: ConnectionRow) {

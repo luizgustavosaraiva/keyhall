@@ -188,3 +188,27 @@ With a signing secret, the `X-Keyhall-Signature` header carries `sha256=` and th
 the raw body. Channel fields are encrypted like connection credentials, and secret ones never go
 back to the panel.
 
+## Control-Plane Admin MCP (`/mcp/admin`)
+
+In addition to the data-plane endpoint (`/mcp`), administrators can create dedicated **Admin MCP**
+tokens scoped to an organization or a single project to let agents inspect and provision
+connections safely through `/mcp/admin`.
+
+- **Strict plane isolation**: Admin MCP tokens work only on `/mcp/admin` (and return `403` on
+  `/mcp`, `/mcp/<scope>`, `/api/proxy/*`, and `/api/secrets/*`). Regular data-plane tokens return
+  `403` on `/mcp/admin`.
+- **Admin policies**:
+  - **Provisioner** (recommended for autonomous agents): catalog MCP connections with OAuth or
+    `{{secret:NAME}}` vault references execute immediately; custom URLs, local `stdio` servers,
+    scope updates, and connection deletions wait for human approval on **Approvals** (and
+    configured notification channels).
+  - **Direct**: custom URLs, scope updates, and deletions execute immediately (still SSRF-checked
+    and audited); local `stdio` servers always require human approval.
+- **Out-of-band credential handoff**: agents never receive or pass plaintext secrets. When a
+  connection needs an API key, sensitive header, `stdio` secret, or native OAuth client not yet in
+  the vault, the agent calls `admin__create_connection` with `credentialsPending: true` and hands
+  the admin a direct authenticated panel link (`/#connections?setup=<id>`), optionally firing a
+  `connection.credentials_needed` notification. For OAuth connections, opening the returned
+  `authorizationUrl` in a browser or phone without an active session redirects through
+  `/login?next=...` and completes the OAuth exchange once the admin signs in.
+
