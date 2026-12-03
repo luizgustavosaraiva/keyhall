@@ -8,6 +8,7 @@ import {
   uniqueIndex,
 } from "drizzle-orm/sqlite-core"
 import type { ApprovalRule } from "../approval-rules.js"
+import type { ToolArgPolicy } from "../arg-policies.js"
 import type { ScriptTool } from "../scripts-tools/schema.js"
 import { user } from "./auth-schema.js"
 
@@ -133,6 +134,9 @@ export const scopeConnection = sqliteTable(
     allowedTools: text("allowed_tools", { mode: "json" }).$type<
       string[] | null
     >(),
+    argPolicies: text("arg_policies", { mode: "json" }).$type<
+      ToolArgPolicy[] | null
+    >(),
   },
   (t) => [primaryKey({ columns: [t.scopeId, t.connectionId] })]
 )
@@ -234,6 +238,9 @@ export const memberConnection = sqliteTable(
       .references(() => connection.id, { onDelete: "cascade" }),
     allowedTools: text("allowed_tools", { mode: "json" }).$type<
       string[] | null
+    >(),
+    argPolicies: text("arg_policies", { mode: "json" }).$type<
+      ToolArgPolicy[] | null
     >(),
   },
   (t) => [primaryKey({ columns: [t.memberId, t.connectionId] })]

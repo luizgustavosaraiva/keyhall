@@ -3,6 +3,7 @@ import { and, eq, inArray, isNotNull } from "drizzle-orm"
 import { Hono } from "hono"
 import * as z from "zod"
 import { findTarget, tokenAudience, toolMode } from "../access.js"
+import { toolArgPolicy } from "../arg-policies.js"
 import { auth, googleLogin } from "../auth.js"
 import { db } from "../db/index.js"
 import {
@@ -85,6 +86,8 @@ async function grantsOf(memberIds: string[]) {
 const grantsInput = z.object({
   // Per connection: allowed tools; null = all, including future ones.
   connections: z.record(z.string(), z.array(z.string()).nullable()).default({}),
+  // Per connection: argument policies (lock/allow/deny).
+  argPolicies: z.record(z.string(), z.array(toolArgPolicy).max(50)).default({}),
   projectIds: z.array(z.string()).default([]),
   scopeIds: z.array(z.string()).default([]),
   secretIds: z.array(z.string()).default([]),
@@ -181,6 +184,11 @@ export const adminTeam = new Hono<AdminEnv>()
             .filter((x) => x.memberId === m.id)
             .map((x) => [x.connectionId, x.allowedTools ?? null])
         ),
+        argPolicies: Object.fromEntries(
+          g.conns
+            .filter((x) => x.memberId === m.id && x.argPolicies?.length)
+            .map((x) => [x.connectionId, x.argPolicies])
+        ),
         projectIds: g.projects
           .filter((x) => x.memberId === m.id)
           .map((x) => x.projectId),
@@ -216,6 +224,7 @@ export const adminTeam = new Hono<AdminEnv>()
     if (projectIds.length) {
       const foreign = await foreignIds(org.id, {
         connections: {},
+        argPolicies: {},
         projectIds,
         scopeIds: [],
         secretIds: [],
@@ -285,8 +294,14 @@ export const adminTeam = new Hono<AdminEnv>()
         { error: `not in this organization: ${foreign.join(", ")}` },
         400
       )
-    const { connections, projectIds, scopeIds, secretIds, skillIds } =
-      input.data
+    const {
+      connections,
+      argPolicies,
+      projectIds,
+      scopeIds,
+      secretIds,
+      skillIds,
+    } = input.data
     const uniqueProjectIds = [...new Set(projectIds)]
     const uniqueScopeIds = [...new Set(scopeIds)]
     const uniqueSecretIds = [...new Set(secretIds)]
@@ -303,11 +318,15 @@ export const adminTeam = new Hono<AdminEnv>()
       if (conns.length)
         tx.insert(memberConnection)
           .values(
-            conns.map(([connectionId, allowedTools]) => ({
-              memberId: m.id,
-              connectionId,
-              allowedTools,
-            }))
+            conns.map(([connectionId, allowedTools]) => {
+              const policies = argPolicies[connectionId]
+              return {
+                memberId: m.id,
+                connectionId,
+                allowedTools,
+                argPolicies: policies?.length ? policies : null,
+              }
+            })
           )
           .run()
       if (uniqueProjectIds.length)

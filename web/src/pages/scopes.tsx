@@ -42,6 +42,7 @@ import {
   type Scope,
   type Secret,
   type Skill,
+  type ToolArgPolicy,
   type View,
 } from "@/lib/api"
 import { useI18n } from "@/lib/i18n"
@@ -83,6 +84,9 @@ export function Scopes({
   const [pickedSkills, setPickedSkills] = useState<string[]>([])
   const [pickedMembers, setPickedMembers] = useState<string[]>([])
   const [allowed, setAllowed] = useState<AllowedTools>({})
+  const [argPolicies, setArgPolicies] = useState<
+    Record<string, ToolArgPolicy[]>
+  >({})
   const [naming, setNaming] = useState<NameRequest>()
   const [saving, setSaving] = useState(false)
 
@@ -116,6 +120,7 @@ export function Scopes({
     setPickedSkills(scope?.skillIds ?? [])
     setPickedMembers(scope?.memberIds ?? [])
     setAllowed(scope?.allowedTools ?? {})
+    setArgPolicies(scope?.argPolicies ?? {})
     setEditing(scope)
   }
 
@@ -126,6 +131,11 @@ export function Scopes({
       // Keeps restrictions only for connections still in the scope.
       const kept = Object.fromEntries(
         Object.entries(allowed).filter(([id]) => picked.includes(id))
+      )
+      const keptPolicies = Object.fromEntries(
+        Object.entries(argPolicies).filter(
+          ([id, list]) => picked.includes(id) && list.length > 0
+        )
       )
       const trimmedDescription = description.trim() || null
       if (editing) {
@@ -138,6 +148,7 @@ export function Scopes({
             skillIds: pickedSkills,
             memberIds: pickedMembers,
             allowedTools: kept,
+            argPolicies: keptPolicies,
           },
         })
       } else {
@@ -153,6 +164,7 @@ export function Scopes({
             skillIds: pickedSkills,
             memberIds: pickedMembers,
             allowedTools: kept,
+            argPolicies: keptPolicies,
           },
         })
       }
@@ -421,12 +433,14 @@ export function Scopes({
               value={{
                 connectionIds: picked,
                 allowedTools: allowed,
+                argPolicies,
                 secretIds: pickedSecrets,
                 skillIds: pickedSkills,
               }}
               onChange={(v) => {
                 setPicked(v.connectionIds)
                 setAllowed(v.allowedTools)
+                setArgPolicies(v.argPolicies ?? {})
                 setPickedSecrets(v.secretIds)
                 setPickedSkills(v.skillIds)
               }}
