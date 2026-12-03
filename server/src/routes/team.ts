@@ -2,7 +2,7 @@ import { createHash, randomBytes, randomUUID } from "node:crypto"
 import { and, eq, inArray, isNotNull } from "drizzle-orm"
 import { Hono } from "hono"
 import * as z from "zod"
-import { findTarget, toolMode } from "../access.js"
+import { findTarget, tokenAudience, toolMode } from "../access.js"
 import { auth, googleLogin } from "../auth.js"
 import { db } from "../db/index.js"
 import {
@@ -378,6 +378,7 @@ const tokenInput = z.object({
   }),
   expiresInDays: z.number().int().positive().optional(),
   mode: z.enum(["tools", "code"]).default("code"),
+  audience: z.enum(["mcp", "rest", "both"]).default("both"),
 })
 
 // The member's side: what was granted to them, and their own tokens within it.
@@ -463,6 +464,7 @@ export const me = new Hono<AdminEnv>()
             ? { kind: "member", id: p.member[0] }
             : { kind: "scope", id: p.scope?.[0] ?? "" },
           mode: toolMode(k.metadata),
+          audience: tokenAudience(k.metadata),
           expiresAt: k.expiresAt,
           lastRequest: k.lastRequest,
           createdAt: k.createdAt,
@@ -483,7 +485,7 @@ export const me = new Hono<AdminEnv>()
         name: input.data.name,
         userId,
         permissions: { [kind]: [id] },
-        metadata: { mode: input.data.mode },
+        metadata: { mode: input.data.mode, audience: input.data.audience },
         expiresIn: input.data.expiresInDays
           ? input.data.expiresInDays * 86_400
           : null,
@@ -493,15 +495,39 @@ export const me = new Hono<AdminEnv>()
   })
   .patch("/tokens/:id", async (c) => {
     const input = z
-      .object({ mode: z.enum(["tools", "code"]) })
+      .object({
+        mode: z.enum(["tools", "code"]).optional(),
+        audience: z.enum(["mcp", "rest", "both"]).optional(),
+      })
+      .refine((patch) => Object.keys(patch).length > 0, "no token changes")
       .safeParse(await c.req.json())
     if (!input.success)
       return c.json({ error: z.prettifyError(input.error) }, 400)
+    const [existing] = await db
+      .select({ metadata: apikey.metadata })
+      .from(apikey)
+      .where(
+        and(
+          eq(apikey.id, c.req.param("id")),
+          eq(apikey.referenceId, c.get("session").user.id)
+        )
+      )
+    if (!existing) return c.json({ error: "token not found" }, 404)
+    let current: Record<string, unknown> = {}
+    if (existing.metadata) {
+      try {
+        const parsed = JSON.parse(existing.metadata)
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed))
+          current = parsed as Record<string, unknown>
+      } catch {
+        current = {}
+      }
+    }
     await auth.api.updateApiKey({
       body: {
         keyId: c.req.param("id"),
         userId: c.get("session").user.id,
-        metadata: { mode: input.data.mode },
+        metadata: { ...current, ...input.data },
       },
     })
     return c.body(null, 204)

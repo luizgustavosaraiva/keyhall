@@ -37,10 +37,23 @@ export type Link = {
 // execute, with tools called from code. Stored in the api-key metadata; older tokens list tools.
 export type ToolMode = "tools" | "code"
 
+// Where a data-plane token may be used: MCP (/mcp), REST (/api/secrets, /api/proxy), or both.
+// OAuth tokens issued for /mcp default to "mcp" so they cannot bypass "Readable by agents"
+// via /api/secrets.
+export type TokenAudience = "mcp" | "rest" | "both"
+
 export type AdminPolicy = "direct" | "provisioner"
 
 export const toolMode = (metadata: unknown): ToolMode =>
   (metadata as { mode?: unknown } | null)?.mode === "code" ? "code" : "tools"
+
+export function tokenAudience(metadata: unknown): TokenAudience {
+  const m = metadata as { audience?: unknown; oauth?: unknown } | null
+  if (m?.audience === "mcp" || m?.audience === "rest" || m?.audience === "both")
+    return m.audience
+  if (m?.oauth === true) return "mcp"
+  return "both"
+}
 
 export function adminPolicyOf(metadata: unknown): AdminPolicy | null {
   const policy = (metadata as { adminPolicy?: unknown } | null)?.adminPolicy
@@ -81,6 +94,7 @@ export type Access = {
     name: string
     userId: string
     email: string
+    audience: TokenAudience
     rateLimitPerMin: number | null
     approvalElicitation: boolean
   }
@@ -282,6 +296,7 @@ export async function resolveTokenStatus(
         name: apiKey.name ?? apiKey.id,
         userId: apiKey.referenceId,
         email: owner.email,
+        audience: tokenAudience(apiKey.metadata),
         rateLimitPerMin: tokenRateLimit(apiKey.metadata),
         approvalElicitation:
           owner.role === "admin" && tokenCanElicit(apiKey.metadata),

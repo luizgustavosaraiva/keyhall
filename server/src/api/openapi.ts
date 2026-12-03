@@ -221,6 +221,53 @@ export function authHeaders(conn: Connection) {
   return headers
 }
 
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308])
+
+export class UpstreamRedirectError extends Error {}
+
+// Follows only same-origin redirects so custom auth headers (e.g. X-API-Key) never leak
+// to another origin on a 3xx response.
+export async function fetchSameOrigin(
+  url: URL,
+  init: RequestInit,
+  baseOrigin = url.origin,
+  maxRedirects = 5
+): Promise<Response> {
+  let currentUrl = url
+  let currentInit: RequestInit = { ...init, redirect: "manual" }
+  for (let hops = 0; hops <= maxRedirects; hops++) {
+    const res = await fetch(currentUrl, currentInit)
+    if (!REDIRECT_STATUSES.has(res.status)) return res
+    const location = res.headers.get("location")
+    if (!location) return res
+    await res.body?.cancel().catch(() => {})
+    if (hops === maxRedirects)
+      throw new UpstreamRedirectError("too many upstream redirects")
+    const nextUrl = new URL(location, currentUrl)
+    if (nextUrl.origin !== baseOrigin)
+      throw new UpstreamRedirectError("cross-origin upstream redirect blocked")
+    const method = (currentInit.method ?? "GET").toUpperCase()
+    const switchToGet =
+      res.status === 303 ||
+      ((res.status === 301 || res.status === 302) &&
+        method !== "GET" &&
+        method !== "HEAD")
+    if (switchToGet) {
+      const nextHeaders = new Headers(currentInit.headers)
+      nextHeaders.delete("content-type")
+      currentInit = {
+        ...currentInit,
+        method: "GET",
+        body: undefined,
+        headers: nextHeaders,
+        redirect: "manual",
+      }
+    }
+    currentUrl = nextUrl
+  }
+  throw new UpstreamRedirectError("too many upstream redirects")
+}
+
 // Runs an operation from the MCP tool's arguments.
 export async function callOperation(
   conn: Connection,
@@ -241,12 +288,23 @@ export async function callOperation(
   const body = op.params.length === 0 ? args : args.body
   if (op.hasBody) headers.set("content-type", "application/json")
 
-  const res = await fetch(upstreamUrl(conn, path, query.toString()), {
-    method: op.method,
-    headers,
-    body: op.hasBody ? JSON.stringify(body ?? {}) : undefined,
-    signal: AbortSignal.timeout(30_000),
-  })
+  let res: Response
+  try {
+    res = await fetchSameOrigin(upstreamUrl(conn, path, query.toString()), {
+      method: op.method,
+      headers,
+      body: op.hasBody ? JSON.stringify(body ?? {}) : undefined,
+      signal: AbortSignal.timeout(30_000),
+    })
+  } catch (err) {
+    if (err instanceof UpstreamRedirectError) {
+      return {
+        isError: true,
+        content: [{ type: "text" as const, text: err.message }],
+      }
+    }
+    throw err
+  }
   const text = await res.text()
   return {
     isError: !res.ok,

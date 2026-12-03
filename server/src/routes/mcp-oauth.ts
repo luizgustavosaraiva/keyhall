@@ -10,7 +10,7 @@ import { Hono } from "hono"
 import { cors } from "hono/cors"
 import * as z from "zod"
 import { type AdminPolicy, findTarget } from "../access.js"
-import { auth } from "../auth.js"
+import { auth, authSecret } from "../auth.js"
 import { db } from "../db/index.js"
 import { user } from "../db/schema.js"
 import { type AdminEnv, requireUser } from "./middleware.js"
@@ -28,7 +28,7 @@ import { type AdminEnv, requireUser } from "./middleware.js"
 const CODE_TTL = 10 * 60_000
 const MAX_CODES = 1000
 
-const signingKey = () => process.env.BETTER_AUTH_SECRET ?? ""
+const signingKey = () => authSecret
 // Where the admin signs in and approves: the panel.
 const panelUrl = () => (process.env.BETTER_AUTH_URL ?? "").replace(/\/$/, "")
 
@@ -307,7 +307,7 @@ export const mcpOAuth = new Hono()
       : { [pending.target.kind]: [pending.target.id] }
     const metadata = pending.adminPolicy
       ? { mode: "tools", adminPolicy: pending.adminPolicy, oauth: true }
-      : { mode: pending.mode, oauth: true }
+      : { mode: pending.mode, audience: "mcp", oauth: true }
     const created = await auth.api.createApiKey({
       body: {
         name: `${pending.clientName} (OAuth)`.slice(0, 120),

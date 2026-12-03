@@ -90,6 +90,8 @@ const requireToken = createMiddleware<{ Variables: { access: Access } }>(
       return c.json({ error: "invalid token" }, 401)
     }
     const access = resolved.access
+    if (isMcp && access.token.audience === "rest")
+      return c.json({ error: "REST-only tokens cannot access /mcp" }, 403)
     // Legacy /mcp/<scope> URL: the token's scope must be the one in the URL.
     const slug = c.req.param("scope")
     if (
