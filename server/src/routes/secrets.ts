@@ -13,6 +13,18 @@ const shellQuote = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`
 // /api/secrets: list (no values) or, with ?format=env, NAME='value' for all reachable ones.
 // /api/secrets/<name> and /api/secrets/<project>/<name>: one value. Every read is logged.
 export const secretsApi = new Hono<{ Variables: { access: Access } }>()
+  .use("*", async (c, next) => {
+    if (c.get("access").token.audience === "mcp") {
+      return c.json(
+        {
+          error:
+            "MCP-only tokens cannot access /api/secrets; use an MCP tool for agent-readable secrets or a REST token",
+        },
+        403
+      )
+    }
+    await next()
+  })
   .get("/", async (c) => {
     const access = c.get("access")
     const projectSlug = c.req.query("project")

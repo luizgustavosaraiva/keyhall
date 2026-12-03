@@ -5,6 +5,7 @@ import * as z from "zod"
 import {
   adminPolicyOf,
   parseAdminPermission,
+  tokenAudience,
   tokenCanElicit,
   tokenRateLimit,
   toolMode,
@@ -105,6 +106,7 @@ const tokenInput = z.object({
   }),
   expiresInDays: z.number().int().positive().optional(),
   mode: z.enum(["tools", "code"]).default("tools"),
+  audience: z.enum(["mcp", "rest", "both"]).default("both"),
   rateLimitPerMin: rateLimitInput,
   adminPolicy: z.enum(["direct", "provisioner"]).optional(),
 })
@@ -854,6 +856,7 @@ export const admin = new Hono<AdminEnv>()
           start: k.start,
           target,
           mode: adminPerm ? "tools" : toolMode(k.metadata),
+          audience: adminPerm ? "mcp" : tokenAudience(k.metadata),
           adminPolicy: adminPerm
             ? (adminPolicyOf(k.metadata) ?? "provisioner")
             : null,
@@ -898,6 +901,7 @@ export const admin = new Hono<AdminEnv>()
             }
           : {
               mode: input.data.mode,
+              audience: input.data.audience,
               rateLimitPerMin: input.data.rateLimitPerMin,
             },
         expiresIn: input.data.expiresInDays
@@ -913,6 +917,7 @@ export const admin = new Hono<AdminEnv>()
     const input = z
       .object({
         mode: z.enum(["tools", "code"]).optional(),
+        audience: z.enum(["mcp", "rest", "both"]).optional(),
         rateLimitPerMin: rateLimitInput,
         approvalElicitation: z.boolean().optional(),
         adminPolicy: z.enum(["direct", "provisioner"]).optional(),
@@ -921,8 +926,12 @@ export const admin = new Hono<AdminEnv>()
       .safeParse(await c.req.json())
     if (!input.success)
       return c.json({ error: z.prettifyError(input.error) }, 400)
-    // Prevent setting adminPolicy on non-admin tokens (or switching mode on admin tokens).
-    if (input.data.adminPolicy !== undefined || input.data.mode !== undefined) {
+    // Prevent setting adminPolicy on non-admin tokens (or switching mode/audience on admin tokens).
+    if (
+      input.data.adminPolicy !== undefined ||
+      input.data.mode !== undefined ||
+      input.data.audience !== undefined
+    ) {
       const [existing] = await db
         .select({ permissions: apikey.permissions })
         .from(apikey)
@@ -945,6 +954,8 @@ export const admin = new Hono<AdminEnv>()
         )
       if (input.data.mode !== undefined && isAdminToken)
         return c.json({ error: "admin MCP tokens always use tools mode" }, 400)
+      if (input.data.audience !== undefined && isAdminToken)
+        return c.json({ error: "admin MCP tokens are always MCP-only" }, 400)
     }
     // Apply the patch in one statement so simultaneous mode and limit edits compose.
     // Older API keys can have a JSON object serialized twice.

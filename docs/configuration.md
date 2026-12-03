@@ -7,8 +7,8 @@ projects, tokens, secrets) lives in the database and is managed from the panel.
 
 | Variable | Required | Default | Meaning |
 |---|---|---|---|
-| `BETTER_AUTH_SECRET` | yes | | Signs panel sessions. Any long random string: `openssl rand -base64 32`. Changing it signs everyone out. |
-| `KEYHALL_ENCRYPTION_KEY` | yes | | 32 bytes, base64 (`openssl rand -base64 32`). Encrypts every stored credential and secret. keyhall refuses to start without a valid one. See [Rotating the key](operations.md#rotating-the-encryption-key). |
+| `BETTER_AUTH_SECRET` (or `BETTER_AUTH_SECRET_FILE`) | yes | | Signs panel sessions. Any long random string: `openssl rand -base64 32`. Changing it signs everyone out. Prefer `*_FILE` (e.g. Docker secrets) when running local (`stdio`) connections. |
+| `KEYHALL_ENCRYPTION_KEY` (or `KEYHALL_ENCRYPTION_KEY_FILE`) | yes | | 32 bytes, base64 (`openssl rand -base64 32`). Encrypts every stored credential and secret. keyhall refuses to start without a valid one. Prefer `*_FILE` when running local (`stdio`) connections. See [Rotating the key](operations.md#rotating-the-encryption-key). |
 | `BETTER_AUTH_URL` | yes | | Public URL of the panel, exactly as people type it, e.g. `https://keyhall.example.com`. Used for cookies and as the OAuth callback base. |
 | `TRUSTED_ORIGINS` | yes | | Origins allowed to call the auth API, comma-separated. Usually the same value as `BETTER_AUTH_URL`. |
 | `KEYHALL_GOOGLE_CLIENT_ID`, `KEYHALL_GOOGLE_CLIENT_SECRET` | no | | Turn on **Continue with Google** on the sign-in page. See [Signing in with Google](google.md#signing-in-to-the-panel-with-google). |

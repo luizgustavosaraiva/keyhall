@@ -1,15 +1,31 @@
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto"
+import { readFileSync } from "node:fs"
+
+let cachedMasterKey: Buffer | undefined
+
+// Reads a secret from `<NAME>_FILE` (e.g. Docker secrets) first, falling back to `<NAME>`.
+export function loadSecretEnv(name: string): string | undefined {
+  const filePath = process.env[`${name}_FILE`]?.trim()
+  if (filePath) return readFileSync(filePath, "utf8").trim()
+  return process.env[name]?.trim()
+}
 
 // Connection secrets (OAuth tokens, client credentials) are stored encrypted with
-// AES-256-GCM. The key comes from the environment and is never written to the database.
-// Key rotation (scripts/rotate-key.ts) passes the key explicitly.
+// AES-256-GCM. The key comes from the environment (or `<NAME>_FILE`) and is never written
+// to the database. Key rotation (scripts/rotate-key.ts) passes the key explicitly.
 export function key(name = "KEYHALL_ENCRYPTION_KEY"): Buffer {
-  const raw = process.env[name]
+  if (name === "KEYHALL_ENCRYPTION_KEY" && cachedMasterKey)
+    return cachedMasterKey
+  const raw = loadSecretEnv(name)
   const buf = raw ? Buffer.from(raw, "base64") : Buffer.alloc(0)
   if (buf.length !== 32) {
     throw new Error(
-      `${name} must be 32 bytes in base64 (openssl rand -base64 32)`
+      `${name} (or ${name}_FILE) must be 32 bytes in base64 (openssl rand -base64 32)`
     )
+  }
+  if (name === "KEYHALL_ENCRYPTION_KEY") {
+    cachedMasterKey = buf
+    delete process.env.KEYHALL_ENCRYPTION_KEY
   }
   return buf
 }
