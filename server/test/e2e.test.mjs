@@ -3248,4 +3248,117 @@ describe("keyhall", () => {
     })
     assert.ok(cleaned.status < 300, cleaned.text)
   })
+
+  test("listing tools handles pending, reauth_required, and upstream_error without 500", async () => {
+    const projectId = "prj-default"
+    let mode = "ok"
+    const flaky = createServer(async (req, res) => {
+      if (mode === "unauth") {
+        res.statusCode = 401
+        res.end("Unauthorized")
+        return
+      }
+      if (mode === "down") {
+        res.statusCode = 500
+        res.end("Internal Server Error")
+        return
+      }
+      const server = new McpServer({ name: "flaky", version: "1.0.0" })
+      server.registerTool("ping", { description: "Ping" }, async () => ({
+        content: [{ type: "text", text: "pong" }],
+      }))
+      const transport = new StreamableHTTPServerTransport({
+        sessionIdGenerator: undefined,
+        enableJsonResponse: true,
+      })
+      res.on("close", () => transport.close())
+      await server.connect(transport)
+      await transport.handleRequest(req, res)
+    })
+    await new Promise((resolve) => flaky.listen(0, "127.0.0.1", resolve))
+    const flakyUrl = `http://127.0.0.1:${flaky.address().port}`
+    const createdIds = []
+
+    try {
+      // 1. Pending OAuth connection -> 409 not_connected
+      const pendingRes = await call("/api/admin/connections", {
+        method: "POST",
+        admin: true,
+        body: {
+          kind: "mcp",
+          projectId,
+          name: "Pending OAuth MCP",
+          slug: "pending-oauth-mcp",
+          url: flakyUrl,
+        },
+      })
+      assert.equal(pendingRes.status, 201, pendingRes.text)
+      assert.equal(pendingRes.json.status, "pending")
+      createdIds.push(pendingRes.json.id)
+
+      const pendingTools = await call(
+        `/api/admin/connections/${pendingRes.json.id}/tools`,
+        { admin: true }
+      )
+      assert.equal(pendingTools.status, 409, pendingTools.text)
+      assert.equal(pendingTools.json.code, "not_connected")
+
+      // 2. Connected MCP whose auth later fails -> 409 reauth_required + status=error
+      const activeRes = await call("/api/admin/connections", {
+        method: "POST",
+        admin: true,
+        body: {
+          kind: "mcp",
+          projectId,
+          name: "Flaky Auth MCP",
+          slug: "flaky-auth-mcp",
+          url: flakyUrl,
+          headers: { Authorization: "Bearer test-token" },
+        },
+      })
+      assert.equal(activeRes.status, 201, activeRes.text)
+      assert.equal(activeRes.json.status, "connected")
+      createdIds.push(activeRes.json.id)
+
+      const okTools = await call(
+        `/api/admin/connections/${activeRes.json.id}/tools`,
+        { admin: true }
+      )
+      assert.equal(okTools.status, 200, okTools.text)
+      assert.deepEqual(
+        okTools.json.map((t) => t.name),
+        ["ping"]
+      )
+
+      mode = "unauth"
+      const unauthTools = await call(
+        `/api/admin/connections/${activeRes.json.id}/tools`,
+        { admin: true }
+      )
+      assert.equal(unauthTools.status, 409, unauthTools.text)
+      assert.equal(unauthTools.json.code, "reauth_required")
+
+      const listRes = await call("/api/admin/connections", { admin: true })
+      const updated = listRes.json.find((c) => c.id === activeRes.json.id)
+      assert.equal(updated.status, "error")
+      assert.ok(updated.lastError)
+
+      // 3. Non-auth upstream failure -> 502 upstream_error
+      mode = "down"
+      const downTools = await call(
+        `/api/admin/connections/${activeRes.json.id}/tools`,
+        { admin: true }
+      )
+      assert.equal(downTools.status, 502, downTools.text)
+      assert.equal(downTools.json.code, "upstream_error")
+    } finally {
+      for (const id of createdIds) {
+        await call(`/api/admin/connections/${id}`, {
+          method: "DELETE",
+          admin: true,
+        })
+      }
+      await new Promise((resolve) => flaky.close(resolve))
+    }
+  })
 })

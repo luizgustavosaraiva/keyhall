@@ -342,6 +342,15 @@ export const pt: Record<keyof typeof en, string> = {
   "scopes.summary": "{n} conexões neste escopo",
   "scopes.summary_one": "1 conexão neste escopo",
   "scopes.title": "Escopos",
+  "scopes.toolsGoToConnections": "Ir para Conexões",
+  "scopes.toolsNotConnectedDescription":
+    "Esta conexão ainda não foi autorizada ou conectada. Conecte-a em Conexões para listar as ferramentas.",
+  "scopes.toolsNotConnectedTitle": "Conexão não conectada",
+  "scopes.toolsReauthDescription":
+    "A autorização desta conexão expirou ou foi revogada. Reconecte-a em Conexões para listar as ferramentas.",
+  "scopes.toolsReauthTitle": "Reautenticação necessária",
+  "scopes.toolsUpstreamError":
+    "Não foi possível carregar as ferramentas desta conexão.",
 
   "skills.activate": "Ativar v{version}",
   "skills.activated": "{slug} agora está servindo a v{version}",

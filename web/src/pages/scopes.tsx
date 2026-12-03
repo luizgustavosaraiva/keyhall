@@ -43,6 +43,7 @@ import {
 } from "@/lib/api"
 import { useI18n } from "@/lib/i18n"
 import { slugify } from "@/lib/slug"
+import { cn } from "@/lib/utils"
 
 type AllowedTools = Scope["allowedTools"]
 
@@ -271,17 +272,37 @@ export function Scopes({
                     {t("scopes.noConnections")}
                   </span>
                 )}
-                {s.connectionIds.map((id) => (
-                  <span
-                    key={id}
-                    className="bg-muted inline-flex h-6 max-w-full items-center gap-1 truncate rounded-full px-2.5 text-xs"
-                  >
-                    <span className="truncate font-medium">{connName(id)}</span>
-                    <span className="text-muted-foreground">
-                      · {toolSummary(s.allowedTools[id])}
+                {s.connectionIds.map((id) => {
+                  const conn = connections.find((c) => c.id === id)
+                  return (
+                    <span
+                      key={id}
+                      className="bg-muted inline-flex h-6 max-w-full items-center gap-1 truncate rounded-full px-2.5 text-xs"
+                    >
+                      {conn && conn.status !== "connected" && (
+                        <span
+                          title={
+                            conn.status === "error"
+                              ? (conn.lastError ?? t("status.error"))
+                              : t("status.pending")
+                          }
+                          className={cn(
+                            "size-1.5 shrink-0 rounded-full",
+                            conn.status === "error"
+                              ? "bg-destructive"
+                              : "dark:bg-warning bg-amber-600"
+                          )}
+                        />
+                      )}
+                      <span className="truncate font-medium">
+                        {conn?.name ?? connName(id)}
+                      </span>
+                      <span className="text-muted-foreground">
+                        · {toolSummary(s.allowedTools[id])}
+                      </span>
                     </span>
-                  </span>
-                ))}
+                  )
+                })}
                 {s.secretIds.length > 0 && (
                   <span className="bg-muted text-muted-foreground inline-flex h-6 items-center gap-1 rounded-full px-2.5 text-xs">
                     <LockKeyholeIcon className="size-3" />
@@ -357,6 +378,7 @@ export function Scopes({
               secrets={availableSecrets}
               skills={availableSkills}
               projectName={scopeProject ? undefined : (id) => projectName(id)}
+              onStatusChange={reload}
               value={{
                 connectionIds: picked,
                 allowedTools: allowed,
