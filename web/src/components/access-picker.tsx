@@ -1,12 +1,20 @@
-import { PlusIcon, SearchIcon, SlidersHorizontalIcon } from "lucide-react"
+import {
+  AlertTriangleIcon,
+  ArrowRightIcon,
+  PlusIcon,
+  SearchIcon,
+  SlidersHorizontalIcon,
+} from "lucide-react"
 import { type ReactNode, useEffect, useState } from "react"
 import { Monogram } from "@/components/monogram"
+import { StatusPill } from "@/components/status-pill"
 import { ToolTree } from "@/components/tool-tree"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Input } from "@/components/ui/input"
 import { Switch } from "@/components/ui/switch"
 import {
+  ApiError,
   api,
   type Connection,
   type Secret,
@@ -15,6 +23,17 @@ import {
 } from "@/lib/api"
 import { useI18n } from "@/lib/i18n"
 import { cn } from "@/lib/utils"
+
+type ToolLoadError = { message: string; code?: string }
+
+function effectiveStatus(
+  conn: Connection,
+  error?: ToolLoadError
+): Connection["status"] {
+  if (error?.code === "reauth_required") return "error"
+  if (error?.code === "not_connected") return "pending"
+  return conn.status
+}
 
 // Connections, their tools, secrets and skills picked for a scope or granted to a member.
 export type AccessValue = {
@@ -35,7 +54,7 @@ function ToolPanel({
 }: {
   connection: Connection
   tools?: Tool[]
-  error?: string
+  error?: ToolLoadError
   value: string[] | null
   onChange: (tools: string[] | null) => void
 }) {
@@ -44,12 +63,33 @@ function ToolPanel({
   // biome-ignore lint/correctness/useExhaustiveDependencies: clears the search when the connection changes
   useEffect(() => setQuery(""), [connection.id])
 
+  const status = effectiveStatus(connection, error)
+  const isReauth = error?.code === "reauth_required"
+  const isNotConnected = error?.code === "not_connected"
+
   return (
     <div className="flex flex-col gap-4 md:min-h-0 md:flex-1">
       <div className="flex items-center gap-3">
         <Monogram name={connection.name} className="size-9 rounded-lg" />
         <div className="flex min-w-0 flex-1 flex-col">
-          <span className="truncate font-medium">{connection.name}</span>
+          <div className="flex min-w-0 items-center gap-2">
+            <span className="truncate font-medium">{connection.name}</span>
+            {status !== "connected" && (
+              <StatusPill
+                tone={status === "error" ? "danger" : "warning"}
+                title={
+                  status === "error"
+                    ? (error?.message ??
+                      connection.lastError ??
+                      t("status.error"))
+                    : t("status.pending")
+                }
+                className="h-5 shrink-0 gap-1 px-2 text-[11px]"
+              >
+                {status === "error" ? t("status.error") : t("status.pending")}
+              </StatusPill>
+            )}
+          </div>
           <span className="text-muted-foreground truncate font-mono text-xs">
             {connection.slug}__…
           </span>
@@ -77,7 +117,76 @@ function ToolPanel({
         />
       </div>
 
-      {error && <p className="text-destructive text-sm">{error}</p>}
+      {error && (isReauth || isNotConnected) && (
+        <div
+          role="alert"
+          className={cn(
+            "flex flex-col gap-3 rounded-xl p-4 ring-1 ring-inset",
+            isReauth
+              ? "bg-destructive/10 ring-destructive/25"
+              : "bg-warning/12 ring-warning/30"
+          )}
+        >
+          <div className="flex items-start gap-2.5">
+            <AlertTriangleIcon
+              className={cn(
+                "mt-0.5 size-4 shrink-0",
+                isReauth
+                  ? "text-destructive"
+                  : "dark:text-warning text-amber-700"
+              )}
+            />
+            <div className="flex min-w-0 flex-1 flex-col gap-1">
+              <p
+                className={cn(
+                  "text-sm font-medium",
+                  isReauth
+                    ? "text-destructive"
+                    : "dark:text-warning text-amber-800"
+                )}
+              >
+                {isReauth
+                  ? t("scopes.toolsReauthTitle")
+                  : t("scopes.toolsNotConnectedTitle")}
+              </p>
+              <p className="text-muted-foreground text-xs">
+                {isReauth
+                  ? t("scopes.toolsReauthDescription")
+                  : t("scopes.toolsNotConnectedDescription")}
+              </p>
+            </div>
+          </div>
+          <div>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => {
+                window.location.hash = "#connections"
+              }}
+            >
+              {t("scopes.toolsGoToConnections")}
+              <ArrowRightIcon />
+            </Button>
+          </div>
+        </div>
+      )}
+      {error && !isReauth && !isNotConnected && (
+        <div
+          role="alert"
+          className="bg-destructive/10 ring-destructive/25 flex items-start gap-2.5 rounded-xl p-4 ring-1 ring-inset"
+        >
+          <AlertTriangleIcon className="text-destructive mt-0.5 size-4 shrink-0" />
+          <div className="flex min-w-0 flex-1 flex-col gap-1">
+            <p className="text-destructive text-sm font-medium">
+              {t("scopes.toolsUpstreamError")}
+            </p>
+            <p className="text-muted-foreground text-xs break-words">
+              {error.message}
+            </p>
+          </div>
+        </div>
+      )}
       {!tools && !error && (
         <p className="text-muted-foreground text-sm">{t("common.loading")}</p>
       )}
@@ -142,6 +251,7 @@ export function AccessPicker({
   value,
   onChange,
   projectName,
+  onStatusChange,
   extra,
 }: {
   connections: Connection[]
@@ -150,12 +260,15 @@ export function AccessPicker({
   value: AccessValue
   onChange: (value: AccessValue) => void
   projectName?: (projectId: string) => string | undefined
+  onStatusChange?: () => void
   extra?: ReactNode
 }) {
   const { t } = useI18n()
   const [active, setActive] = useState(value.connectionIds[0])
   const [tools, setTools] = useState<Record<string, Tool[]>>({})
-  const [toolErrors, setToolErrors] = useState<Record<string, string>>({})
+  const [toolErrors, setToolErrors] = useState<Record<string, ToolLoadError>>(
+    {}
+  )
   const activeConn = connections.find((c) => c.id === active)
   const label = (projectId: string, name: string) =>
     projectName ? `${projectName(projectId) ?? "?"} / ${name}` : name
@@ -169,10 +282,13 @@ export function AccessPicker({
     if (!active || tools[active] || toolErrors[active]) return
     api<Tool[]>(`/connections/${active}/tools`)
       .then((list) => setTools((prev) => ({ ...prev, [active]: list })))
-      .catch((err: Error) =>
-        setToolErrors((prev) => ({ ...prev, [active]: err.message }))
-      )
-  }, [active, tools, toolErrors])
+      .catch((err: unknown) => {
+        const code = err instanceof ApiError ? err.code : undefined
+        const message = err instanceof Error ? err.message : String(err)
+        setToolErrors((prev) => ({ ...prev, [active]: { message, code } }))
+        if (code === "reauth_required") onStatusChange?.()
+      })
+  }, [active, tools, toolErrors, onStatusChange])
 
   function togglePicked(id: string, checked: boolean) {
     onChange({
@@ -199,6 +315,8 @@ export function AccessPicker({
         {connections.map((c) => {
           const included = value.connectionIds.includes(c.id)
           const list = value.allowedTools[c.id]
+          const toolError = toolErrors[c.id]
+          const status = effectiveStatus(c, toolError)
           return (
             <div
               key={c.id}
@@ -219,8 +337,27 @@ export function AccessPicker({
                 className="flex min-w-0 flex-1 flex-col text-left outline-none"
                 onClick={() => setActive(c.id)}
               >
-                <span className="truncate text-sm font-medium">
-                  {label(c.projectId, c.name)}
+                <span className="flex min-w-0 items-center gap-1.5">
+                  <span className="truncate text-sm font-medium">
+                    {label(c.projectId, c.name)}
+                  </span>
+                  {status !== "connected" && (
+                    <StatusPill
+                      tone={status === "error" ? "danger" : "warning"}
+                      title={
+                        status === "error"
+                          ? (toolError?.message ??
+                            c.lastError ??
+                            t("status.error"))
+                          : t("status.pending")
+                      }
+                      className="h-5 shrink-0 gap-1 px-1.5 text-[11px]"
+                    >
+                      {status === "error"
+                        ? t("status.error")
+                        : t("status.pending")}
+                    </StatusPill>
+                  )}
                 </span>
                 <span className="text-muted-foreground truncate text-xs">
                   {included ? toolSummary(list) : t("scopes.notIncluded")}

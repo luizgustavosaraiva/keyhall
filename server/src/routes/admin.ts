@@ -52,6 +52,7 @@ import {
   deleteConnection,
   getConnection,
   httpUrl,
+  isConnectionAuthError,
   knownFeatures,
   listConnections,
   listConnectionTools,
@@ -670,7 +671,40 @@ export const admin = new Hono<AdminEnv>()
   .get("/connections/:id/tools", async (c) => {
     const conn = await getConnection(c.req.param("id"))
     if (!conn) return c.json({ error: "connection not found" }, 404)
-    return c.json(await listConnectionTools(conn))
+    if (conn.status === "pending" && !conn.tokensEnc) {
+      return c.json(
+        {
+          error: "Connection is not connected yet",
+          code: "not_connected",
+        },
+        409
+      )
+    }
+    try {
+      return c.json(await listConnectionTools(conn))
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err)
+      if (isConnectionAuthError(err)) {
+        await db
+          .update(connection)
+          .set({ status: "error", lastError: message })
+          .where(eq(connection.id, conn.id))
+        return c.json(
+          {
+            error: message || "Connection requires reauthentication",
+            code: "reauth_required",
+          },
+          409
+        )
+      }
+      return c.json(
+        {
+          error: message || "Upstream connection error",
+          code: "upstream_error",
+        },
+        502
+      )
+    }
   })
   .delete("/connections/:id", async (c) => {
     await deleteConnection(c.req.param("id"))

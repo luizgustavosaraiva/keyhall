@@ -358,6 +358,18 @@ export type Approval = {
   project: { id: string; orgId: string; name: string }
 }
 
+export class ApiError extends Error {
+  readonly status: number
+  readonly code?: string
+
+  constructor(message: string, status: number, code?: string) {
+    super(message)
+    this.name = "ApiError"
+    this.status = status
+    this.code = code
+  }
+}
+
 export type ApiClient = <T = void>(
   path: string,
   init?: { method?: string; body?: unknown }
@@ -376,7 +388,11 @@ const client =
     })
     if (!res.ok) {
       const data = await res.json().catch(() => ({}))
-      throw new Error(data.error ?? `erro ${res.status}`)
+      throw new ApiError(
+        data.error ?? `erro ${res.status}`,
+        res.status,
+        typeof data.code === "string" ? data.code : undefined
+      )
     }
     return (res.status === 204 ? undefined : res.json()) as Promise<T>
   }

@@ -1084,6 +1084,40 @@ export async function completeConnectionCredentials(
   return { connection: publicConnection(finalRow), connectResult }
 }
 
+const AUTH_ERROR_NAMES = new Set([
+  "UnauthorizedError",
+  "InvalidGrantError",
+  "InvalidTokenError",
+  "InvalidClientError",
+])
+
+const AUTH_ERROR_PATTERN =
+  /\b(401|unauthorized|invalid_grant|invalid_token|token expired|expired token|reauth|authentication required|not authenticated)\b/i
+
+export function isConnectionAuthError(err: unknown, depth = 0): boolean {
+  if (!err || depth > 2) return false
+  if (err instanceof UnauthorizedError) return true
+  if (typeof err === "object") {
+    const rec = err as {
+      code?: unknown
+      status?: unknown
+      statusCode?: unknown
+      name?: unknown
+      message?: unknown
+      cause?: unknown
+    }
+    if (rec.code === 401 || rec.status === 401 || rec.statusCode === 401)
+      return true
+    if (typeof rec.name === "string" && AUTH_ERROR_NAMES.has(rec.name))
+      return true
+    if (typeof rec.message === "string" && AUTH_ERROR_PATTERN.test(rec.message))
+      return true
+    if (rec.cause && isConnectionAuthError(rec.cause, depth + 1)) return true
+  }
+  if (typeof err === "string" && AUTH_ERROR_PATTERN.test(err)) return true
+  return false
+}
+
 export async function listConnectionTools(conn: ConnectionRow) {
   const { tools } =
     conn.kind === "api"

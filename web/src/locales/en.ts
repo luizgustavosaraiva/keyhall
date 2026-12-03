@@ -334,6 +334,14 @@ export const en = {
   "scopes.summary": "{n} connections in this scope",
   "scopes.summary_one": "1 connection in this scope",
   "scopes.title": "Scopes",
+  "scopes.toolsGoToConnections": "Go to Connections",
+  "scopes.toolsNotConnectedDescription":
+    "This connection hasn't been authorized or connected yet. Connect it in Connections to load its tools.",
+  "scopes.toolsNotConnectedTitle": "Connection not connected",
+  "scopes.toolsReauthDescription":
+    "This connection's authorization has expired or was revoked. Reconnect it in Connections to load its tools.",
+  "scopes.toolsReauthTitle": "Reauthentication required",
+  "scopes.toolsUpstreamError": "Could not load tools from this connection.",
 
   "skills.activate": "Activate v{version}",
   "skills.activated": "{slug} is now serving v{version}",

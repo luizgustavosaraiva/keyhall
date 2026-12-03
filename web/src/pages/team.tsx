@@ -364,6 +364,7 @@ export function Team({
                 secrets={secrets}
                 skills={skills}
                 projectName={projectName}
+                onStatusChange={reload}
                 value={grants}
                 onChange={(v) => setGrants({ ...grants, ...v })}
                 extra={
