@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto"
-import { and, eq, isNull, ne, sql } from "drizzle-orm"
+import { and, eq, inArray, isNull, ne, sql } from "drizzle-orm"
 import { Hono } from "hono"
 import * as z from "zod"
 import {
@@ -17,6 +17,8 @@ import { db } from "../db/index.js"
 import {
   apikey,
   connection,
+  member,
+  memberScope,
   organization,
   project,
   scope,
@@ -81,20 +83,34 @@ export { slug }
 // "admin" is reserved for the /mcp/admin control-plane endpoint.
 const scopeSlug = slug.refine((v) => v !== "admin", "admin is reserved")
 
+const scopeDescription = z.string().trim().max(300).nullable().optional()
+
 const scopeInput = z.object({
   orgId: z.string().min(1),
   // null = organization scope (may combine connections from different projects).
   projectId: z.string().min(1).nullable(),
   name: z.string().min(1),
   slug: scopeSlug,
+  description: scopeDescription,
   connectionIds: z.array(z.string()).default([]),
   secretIds: z.array(z.string()).default([]),
   skillIds: z.array(z.string()).default([]),
+  memberIds: z.array(z.string()).optional(),
   // Per connection: allowed tools. Missing or null = all.
   allowedTools: z
     .record(z.string(), z.array(z.string()).nullable())
     .default({}),
 })
+
+async function membersOutOfOrg(orgId: string, memberIds: string[]) {
+  if (!memberIds.length) return []
+  const rows = await db
+    .select({ id: member.id })
+    .from(member)
+    .where(and(inArray(member.id, memberIds), eq(member.orgId, orgId)))
+  const known = new Set(rows.map((r) => r.id))
+  return memberIds.filter((id) => !known.has(id))
+}
 
 const rateLimitInput = z.int().positive().nullable().optional()
 
@@ -719,9 +735,14 @@ export const admin = new Hono<AdminEnv>()
     const links = await db.select().from(scopeConnection)
     const secretLinks = await db.select().from(scopeSecret)
     const skillLinks = await db.select().from(scopeSkill)
+    const memberLinks = await db.select().from(memberScope)
     return c.json(
       scopes.map((s) => ({
         ...s,
+        description: s.description ?? null,
+        memberIds: memberLinks
+          .filter((l) => l.scopeId === s.id)
+          .map((l) => l.memberId),
         secretIds: secretLinks
           .filter((l) => l.scopeId === s.id)
           .map((l) => l.secretId),
@@ -743,8 +764,15 @@ export const admin = new Hono<AdminEnv>()
     const input = scopeInput.safeParse(await c.req.json())
     if (!input.success)
       return c.json({ error: z.prettifyError(input.error) }, 400)
-    const { connectionIds, secretIds, skillIds, allowedTools, ...data } =
-      input.data
+    const {
+      connectionIds,
+      secretIds,
+      skillIds,
+      memberIds,
+      allowedTools,
+      description,
+      ...data
+    } = input.data
     const bad = await outOfReach(data.orgId, data.projectId, connectionIds)
     if (bad.length)
       return c.json({ error: "connections outside the scope's project" }, 400)
@@ -752,6 +780,12 @@ export const admin = new Hono<AdminEnv>()
       return c.json({ error: "secrets outside the scope's project" }, 400)
     if ((await skillsOutOfReach(data.orgId, data.projectId, skillIds)).length)
       return c.json({ error: "skills outside the scope's project" }, 400)
+    const uniqueMemberIds = memberIds ? [...new Set(memberIds)] : []
+    if (
+      uniqueMemberIds.length &&
+      (await membersOutOfOrg(data.orgId, uniqueMemberIds)).length
+    )
+      return c.json({ error: "members outside the scope's organization" }, 400)
     const [dup] = await db
       .select({ id: scope.id })
       .from(scope)
@@ -764,7 +798,7 @@ export const admin = new Hono<AdminEnv>()
     const id = randomUUID()
     db.transaction((tx) => {
       tx.insert(scope)
-        .values({ id, ...data })
+        .values({ id, ...data, description: description || null })
         .run()
       for (const connectionId of connectionIds) {
         tx.insert(scopeConnection)
@@ -779,8 +813,115 @@ export const admin = new Hono<AdminEnv>()
         tx.insert(scopeSecret).values({ scopeId: id, secretId }).run()
       for (const skillId of skillIds)
         tx.insert(scopeSkill).values({ scopeId: id, skillId }).run()
+      for (const memberId of uniqueMemberIds)
+        tx.insert(memberScope).values({ memberId, scopeId: id }).run()
     })
     return c.json({ id }, 201)
+  })
+  .put("/scopes/:id", async (c) => {
+    const input = z
+      .object({
+        name: z.string().trim().min(1).optional(),
+        description: scopeDescription,
+        connectionIds: scopeInput.shape.connectionIds.optional(),
+        secretIds: scopeInput.shape.secretIds.optional(),
+        skillIds: scopeInput.shape.skillIds.optional(),
+        allowedTools: scopeInput.shape.allowedTools.optional(),
+        memberIds: z.array(z.string()).optional(),
+      })
+      .safeParse(await c.req.json())
+    if (!input.success)
+      return c.json({ error: z.prettifyError(input.error) }, 400)
+    const scopeId = c.req.param("id")
+    const [existing] = await db
+      .select()
+      .from(scope)
+      .where(eq(scope.id, scopeId))
+    if (!existing) return c.json({ error: "scope not found" }, 404)
+    const orgId = existing.orgId ?? ""
+    const {
+      name,
+      description,
+      connectionIds,
+      secretIds,
+      skillIds,
+      allowedTools,
+      memberIds,
+    } = input.data
+    if (connectionIds !== undefined) {
+      const uniqueConnectionIds = [...new Set(connectionIds)]
+      if (uniqueConnectionIds.length !== connectionIds.length)
+        return c.json(
+          { error: "duplicate connectionId in scope connections" },
+          400
+        )
+      if (
+        (await outOfReach(orgId, existing.projectId, uniqueConnectionIds))
+          .length
+      )
+        return c.json({ error: "connections outside the scope's project" }, 400)
+    }
+    if (
+      secretIds !== undefined &&
+      (await secretsOutOfReach(orgId, existing.projectId, secretIds)).length
+    )
+      return c.json({ error: "secrets outside the scope's project" }, 400)
+    if (
+      skillIds !== undefined &&
+      (await skillsOutOfReach(orgId, existing.projectId, skillIds)).length
+    )
+      return c.json({ error: "skills outside the scope's project" }, 400)
+    const uniqueMemberIds =
+      memberIds !== undefined ? [...new Set(memberIds)] : undefined
+    if (
+      uniqueMemberIds?.length &&
+      (await membersOutOfOrg(orgId, uniqueMemberIds)).length
+    )
+      return c.json({ error: "members outside the scope's organization" }, 400)
+    db.transaction((tx) => {
+      if (name !== undefined || description !== undefined) {
+        tx.update(scope)
+          .set({
+            ...(name !== undefined ? { name } : {}),
+            ...(description !== undefined
+              ? { description: description || null }
+              : {}),
+          })
+          .where(eq(scope.id, scopeId))
+          .run()
+      }
+      if (connectionIds !== undefined) {
+        const tools = allowedTools ?? {}
+        tx.delete(scopeConnection)
+          .where(eq(scopeConnection.scopeId, scopeId))
+          .run()
+        for (const connectionId of connectionIds) {
+          tx.insert(scopeConnection)
+            .values({
+              scopeId,
+              connectionId,
+              allowedTools: tools[connectionId] ?? null,
+            })
+            .run()
+        }
+      }
+      if (secretIds !== undefined) {
+        tx.delete(scopeSecret).where(eq(scopeSecret.scopeId, scopeId)).run()
+        for (const secretId of secretIds)
+          tx.insert(scopeSecret).values({ scopeId, secretId }).run()
+      }
+      if (skillIds !== undefined) {
+        tx.delete(scopeSkill).where(eq(scopeSkill.scopeId, scopeId)).run()
+        for (const skillId of skillIds)
+          tx.insert(scopeSkill).values({ scopeId, skillId }).run()
+      }
+      if (uniqueMemberIds !== undefined) {
+        tx.delete(memberScope).where(eq(memberScope.scopeId, scopeId)).run()
+        for (const memberId of uniqueMemberIds)
+          tx.insert(memberScope).values({ memberId, scopeId }).run()
+      }
+    })
+    return c.body(null, 204)
   })
   .put("/scopes/:id/connections", async (c) => {
     const input = z

@@ -4,6 +4,8 @@ import type { Target } from "../access.js"
 import { unseal } from "../crypto.js"
 import { db } from "../db/index.js"
 import {
+  memberProject,
+  memberScope,
   memberSecret,
   project,
   scopeSecret,
@@ -97,13 +99,43 @@ export async function reachableSecrets(target: Target): Promise<Reachable[]> {
   if (target.kind === "project")
     return base.where(eq(secret.projectId, target.project.id))
   if (target.kind === "member") {
-    const granted = (
-      await db
+    const [direct, fromProjects, fromScopes] = await Promise.all([
+      db
         .select({ id: memberSecret.secretId })
         .from(memberSecret)
-        .where(eq(memberSecret.memberId, target.member.id))
-    ).map((r) => r.id)
-    return granted.length ? base.where(inArray(secret.id, granted)) : []
+        .where(eq(memberSecret.memberId, target.member.id)),
+      db
+        .select({ id: secret.id })
+        .from(memberProject)
+        .innerJoin(project, eq(memberProject.projectId, project.id))
+        .innerJoin(secret, eq(secret.projectId, project.id))
+        .where(
+          and(
+            eq(memberProject.memberId, target.member.id),
+            eq(project.orgId, target.member.orgId)
+          )
+        ),
+      db
+        .select({ id: scopeSecret.secretId })
+        .from(memberScope)
+        .innerJoin(scopeSecret, eq(memberScope.scopeId, scopeSecret.scopeId))
+        .where(eq(memberScope.memberId, target.member.id)),
+    ])
+    const granted = [
+      ...new Set([
+        ...direct.map((r) => r.id),
+        ...fromProjects.map((r) => r.id),
+        ...fromScopes.map((r) => r.id),
+      ]),
+    ]
+    return granted.length
+      ? base.where(
+          and(
+            inArray(secret.id, granted),
+            eq(project.orgId, target.member.orgId)
+          )
+        )
+      : []
   }
   const ids = (
     await db

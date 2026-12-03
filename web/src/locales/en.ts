@@ -304,8 +304,10 @@ export const en = {
   "scopes.createConnectionFirst": "Create a connection first.",
   "scopes.deleteDescription": "Tokens of this scope stop working right away.",
   "scopes.deleteTitle": "Delete {name}?",
+  "scopes.descriptionField": "Description (optional)",
   "scopes.descriptionOrg":
     "Organization scopes can mix connections from different projects; the project becomes part of the tool names.",
+  "scopes.descriptionPlaceholder": "What this role or scope is for",
   "scopes.descriptionProject":
     "A scope is a hand-picked set of connections and tools from {project}. Each token sees only its scope.",
   "scopes.edit": "Edit tools",
@@ -317,6 +319,9 @@ export const en = {
   "scopes.include": "Include connection",
   "scopes.levelOrg": "Organization-wide",
   "scopes.levelProject": "Project {project}",
+  "scopes.memberCount": "{n} members",
+  "scopes.memberCount_one": "1 member",
+  "scopes.members": "Members",
   "scopes.new": "New scope",
   "scopes.noConnections": "No connections",
   "scopes.noneSelected":
@@ -627,19 +632,24 @@ export const en = {
   "member.nav": "Your space",
   "member.noneDescription": "You are not a member of any organization anymore.",
   "member.noneTitle": "No organization",
+  "member.projects": "Projects",
+  "member.projectsHint":
+    "Full access to all connections, secrets and skills in these projects.",
   "member.role": "Member",
   "member.scopesHint":
     "Ready-made sets of connections and tools. A token for a scope reaches only it.",
   "nav.team": "Team",
   "team.access": "Access",
   "team.accessDescription":
-    "Pick what this person may use: connections (all tools or only some), secrets and scopes. Changes apply on their next call.",
+    "Pick what this person may use: projects, connections (all tools or only some), secrets and scopes. Changes apply on their next call.",
   "team.accessHint":
     "Members use what is granted here but never see addresses, headers or credentials, and can't edit anything.",
   "team.accessTitle": "Access for {name}",
   "team.active": "Active",
   "team.countConnections": "{n} connections",
   "team.countConnections_one": "1 connection",
+  "team.countProjects": "{n} projects",
+  "team.countProjects_one": "1 project",
   "team.countScopes": "{n} scopes",
   "team.countScopes_one": "1 scope",
   "team.countSecrets": "{n} secrets",
@@ -657,11 +667,16 @@ export const en = {
   "team.inviteDescription":
     "keyhall makes a link for you to send. The person signs in with a password or Google, using this e-mail.",
   "team.invitedUntil": "Link valid until {date}",
+  "team.inviteProjects": "Projects (optional)",
+  "team.inviteProjectsHint":
+    "Grant full access to selected projects right away.",
   "team.inviteTitle": "Invite to {org}",
   "team.linkDescription":
     "Send this link to the person. It works once, for 7 days, and only shows now; you can make a new one from the member's menu.",
   "team.linkTitle": "Invitation link",
   "team.newLink": "New invitation link",
+  "team.projectHint": "All connections, secrets and skills",
+  "team.projects": "Projects",
   "team.remove": "Remove",
   "team.removeDescription":
     "Their tokens stop working at once. If they belong to no other organization, their account is deleted too.",

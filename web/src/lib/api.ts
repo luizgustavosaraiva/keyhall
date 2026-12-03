@@ -171,6 +171,8 @@ export type Scope = {
   projectId: string | null
   slug: string
   name: string
+  description?: string | null
+  memberIds?: string[]
   connectionIds: string[]
   secretIds: string[]
   skillIds: string[]
@@ -311,6 +313,7 @@ export type Member = {
   createdAt: string
   // Per connection: allowed tools; null = all.
   connections: Record<string, string[] | null>
+  projectIds: string[]
   scopeIds: string[]
   secretIds: string[]
   skillIds: string[]
@@ -320,6 +323,7 @@ export type Member = {
 export type Reach = {
   memberId: string
   org: { id: string; name: string; slug: string }
+  projects?: { id: string; name: string; slug: string }[]
   connections: {
     id: string
     name: string

@@ -7,6 +7,7 @@ import {
   SlidersHorizontalIcon,
   SparklesIcon,
   Trash2Icon,
+  UsersIcon,
 } from "lucide-react"
 import { type FormEvent, useState } from "react"
 import { toast } from "sonner"
@@ -16,6 +17,7 @@ import { NameDialog, type NameRequest } from "@/components/name-dialog"
 import { EmptyState, PageHeader } from "@/components/page-header"
 import { SlugField } from "@/components/slug-field"
 import { Button } from "@/components/ui/button"
+import { Checkbox } from "@/components/ui/checkbox"
 import {
   Dialog,
   DialogContent,
@@ -36,6 +38,7 @@ import { Input } from "@/components/ui/input"
 import {
   api,
   type Connection,
+  type Member,
   type Scope,
   type Secret,
   type Skill,
@@ -54,6 +57,7 @@ export function Scopes({
   connections,
   secrets,
   skills,
+  members = [],
   reload,
 }: {
   view: View
@@ -64,6 +68,7 @@ export function Scopes({
   // The organization's secrets and skills; a project scope only sees its project's.
   secrets: Secret[]
   skills: Skill[]
+  members?: Member[]
   reload: () => void
 }) {
   const { t } = useI18n()
@@ -72,9 +77,11 @@ export function Scopes({
     view.org.projects.find((p) => p.id === id)?.name
   // undefined = closed; null = new scope; Scope = editing connections.
   const [editing, setEditing] = useState<Scope | null>()
+  const [description, setDescription] = useState("")
   const [picked, setPicked] = useState<string[]>([])
   const [pickedSecrets, setPickedSecrets] = useState<string[]>([])
   const [pickedSkills, setPickedSkills] = useState<string[]>([])
+  const [pickedMembers, setPickedMembers] = useState<string[]>([])
   const [allowed, setAllowed] = useState<AllowedTools>({})
   const [naming, setNaming] = useState<NameRequest>()
   const [saving, setSaving] = useState(false)
@@ -103,9 +110,11 @@ export function Scopes({
 
   function open(scope: Scope | null) {
     setName("")
+    setDescription(scope?.description ?? "")
     setPicked(scope?.connectionIds ?? [])
     setPickedSecrets(scope?.secretIds ?? [])
     setPickedSkills(scope?.skillIds ?? [])
+    setPickedMembers(scope?.memberIds ?? [])
     setAllowed(scope?.allowedTools ?? {})
     setEditing(scope)
   }
@@ -118,13 +127,16 @@ export function Scopes({
       const kept = Object.fromEntries(
         Object.entries(allowed).filter(([id]) => picked.includes(id))
       )
+      const trimmedDescription = description.trim() || null
       if (editing) {
-        await api(`/scopes/${editing.id}/connections`, {
+        await api(`/scopes/${editing.id}`, {
           method: "PUT",
           body: {
+            description: trimmedDescription,
             connectionIds: picked,
             secretIds: pickedSecrets,
             skillIds: pickedSkills,
+            memberIds: pickedMembers,
             allowedTools: kept,
           },
         })
@@ -135,9 +147,11 @@ export function Scopes({
             projectId: view.project?.id ?? null,
             name,
             slug,
+            description: trimmedDescription,
             connectionIds: picked,
             secretIds: pickedSecrets,
             skillIds: pickedSkills,
+            memberIds: pickedMembers,
             allowedTools: kept,
           },
         })
@@ -266,6 +280,12 @@ export function Scopes({
                 </DropdownMenu>
               </div>
 
+              {s.description && (
+                <p className="text-muted-foreground line-clamp-2 text-xs">
+                  {s.description}
+                </p>
+              )}
+
               <div className="flex flex-wrap gap-1.5">
                 {s.connectionIds.length === 0 && (
                   <span className="text-muted-foreground text-xs">
@@ -313,6 +333,12 @@ export function Scopes({
                   <span className="bg-muted text-muted-foreground inline-flex h-6 items-center gap-1 rounded-full px-2.5 text-xs">
                     <SparklesIcon className="size-3" />
                     {t("scopes.skillCount", { n: s.skillIds.length })}
+                  </span>
+                )}
+                {(s.memberIds?.length ?? 0) > 0 && (
+                  <span className="bg-muted text-muted-foreground inline-flex h-6 items-center gap-1 rounded-full px-2.5 text-xs">
+                    <UsersIcon className="size-3" />
+                    {t("scopes.memberCount", { n: s.memberIds?.length ?? 0 })}
                   </span>
                 )}
               </div>
@@ -372,6 +398,19 @@ export function Scopes({
               </div>
             )}
 
+            <Field>
+              <FieldLabel htmlFor="s-description">
+                {t("scopes.descriptionField")}
+              </FieldLabel>
+              <Input
+                id="s-description"
+                placeholder={t("scopes.descriptionPlaceholder")}
+                value={description}
+                onChange={(e) => setDescription(e.target.value)}
+                maxLength={300}
+              />
+            </Field>
+
             <AccessPicker
               key={editing?.id ?? "new"}
               connections={available}
@@ -391,6 +430,46 @@ export function Scopes({
                 setPickedSecrets(v.secretIds)
                 setPickedSkills(v.skillIds)
               }}
+              extra={
+                members.length > 0 && (
+                  <>
+                    <span className="text-muted-foreground mt-3 px-2 pt-1 pb-1.5 text-xs font-medium">
+                      {t("scopes.members")}
+                    </span>
+                    {members.map((m) => (
+                      <div
+                        key={m.id}
+                        className="hover:bg-card/60 flex items-center gap-2.5 rounded-xl px-2 py-2"
+                      >
+                        <Checkbox
+                          id={`sm-${m.id}`}
+                          checked={pickedMembers.includes(m.id)}
+                          onCheckedChange={(checked) =>
+                            setPickedMembers((prev) =>
+                              checked
+                                ? [...prev, m.id]
+                                : prev.filter((id) => id !== m.id)
+                            )
+                          }
+                        />
+                        <label
+                          htmlFor={`sm-${m.id}`}
+                          className="flex min-w-0 flex-1 cursor-pointer flex-col"
+                        >
+                          <span className="truncate text-sm font-medium">
+                            {m.name ?? m.email}
+                          </span>
+                          {m.name && (
+                            <span className="text-muted-foreground truncate text-xs">
+                              {m.email}
+                            </span>
+                          )}
+                        </label>
+                      </div>
+                    ))}
+                  </>
+                )
+              }
             />
 
             <DialogFooter>

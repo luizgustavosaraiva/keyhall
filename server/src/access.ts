@@ -6,6 +6,7 @@ import {
   connection,
   member,
   memberConnection,
+  memberProject,
   memberScope,
   organization,
   project,
@@ -157,7 +158,7 @@ async function adminTarget(
   }
 }
 
-// A member's token: only a scope granted to them, or their own grants, while they are a member.
+// A member's token: a scope or project granted to them, or their own grants, while they are a member.
 export async function memberTarget(
   userId: string,
   permissions: Record<string, string[]> | null
@@ -169,6 +170,16 @@ export async function memberTarget(
       .from(member)
       .where(and(eq(member.id, memberId), eq(member.userId, userId)))
     return m && { kind: "member", member: m }
+  }
+  const [projectId] = permissions?.project ?? []
+  if (projectId) {
+    const [row] = await db
+      .select({ project })
+      .from(memberProject)
+      .innerJoin(member, eq(memberProject.memberId, member.id))
+      .innerJoin(project, eq(memberProject.projectId, project.id))
+      .where(and(eq(member.userId, userId), eq(project.id, projectId)))
+    return row && { kind: "project", project: row.project }
   }
   const [scopeId] = permissions?.scope ?? []
   if (scopeId) {
@@ -208,22 +219,89 @@ async function findTokenOwner(
 export async function linksFor(target: Target): Promise<Link[]> {
   if (target.kind === "member") {
     // Grants may span projects, so the project joins the name, as in organization scopes.
-    const rows = await db
-      .select({
-        conn: connection,
-        project,
-        allowedTools: memberConnection.allowedTools,
-      })
-      .from(memberConnection)
-      .innerJoin(connection, eq(memberConnection.connectionId, connection.id))
-      .innerJoin(project, eq(connection.projectId, project.id))
-      .where(eq(memberConnection.memberId, target.member.id))
-    return rows.map(({ conn, project: p, allowedTools }) => ({
-      conn,
-      project: p,
-      allowedTools: allowedTools ?? null,
-      prefix: `${p.slug}${SEP}${conn.slug}${SEP}`,
-    }))
+    const [directRows, projectRows, scopeRows] = await Promise.all([
+      db
+        .select({
+          conn: connection,
+          project,
+          allowedTools: memberConnection.allowedTools,
+        })
+        .from(memberConnection)
+        .innerJoin(connection, eq(memberConnection.connectionId, connection.id))
+        .innerJoin(project, eq(connection.projectId, project.id))
+        .where(
+          and(
+            eq(memberConnection.memberId, target.member.id),
+            eq(project.orgId, target.member.orgId)
+          )
+        ),
+      db
+        .select({
+          conn: connection,
+          project,
+        })
+        .from(memberProject)
+        .innerJoin(project, eq(memberProject.projectId, project.id))
+        .innerJoin(connection, eq(connection.projectId, project.id))
+        .where(
+          and(
+            eq(memberProject.memberId, target.member.id),
+            eq(project.orgId, target.member.orgId)
+          )
+        ),
+      db
+        .select({
+          conn: connection,
+          project,
+          allowedTools: scopeConnection.allowedTools,
+        })
+        .from(memberScope)
+        .innerJoin(scope, eq(memberScope.scopeId, scope.id))
+        .innerJoin(
+          scopeConnection,
+          eq(memberScope.scopeId, scopeConnection.scopeId)
+        )
+        .innerJoin(connection, eq(scopeConnection.connectionId, connection.id))
+        .innerJoin(project, eq(connection.projectId, project.id))
+        .where(
+          and(
+            eq(memberScope.memberId, target.member.id),
+            eq(scope.orgId, target.member.orgId),
+            eq(project.orgId, target.member.orgId)
+          )
+        ),
+    ])
+
+    const byConn = new Map<string, Link>()
+    const merge = (
+      conn: typeof connection.$inferSelect,
+      p: typeof project.$inferSelect,
+      allowedTools: string[] | null
+    ) => {
+      const existing = byConn.get(conn.id)
+      if (!existing) {
+        byConn.set(conn.id, {
+          conn,
+          project: p,
+          allowedTools: allowedTools ? [...new Set(allowedTools)] : null,
+          prefix: `${p.slug}${SEP}${conn.slug}${SEP}`,
+        })
+        return
+      }
+      if (existing.allowedTools === null || allowedTools === null) {
+        existing.allowedTools = null
+      } else {
+        existing.allowedTools = [
+          ...new Set([...existing.allowedTools, ...allowedTools]),
+        ]
+      }
+    }
+
+    for (const r of directRows) merge(r.conn, r.project, r.allowedTools ?? null)
+    for (const r of projectRows) merge(r.conn, r.project, null)
+    for (const r of scopeRows) merge(r.conn, r.project, r.allowedTools ?? null)
+
+    return [...byConn.values()]
   }
   if (target.kind === "org") {
     const projects = await db

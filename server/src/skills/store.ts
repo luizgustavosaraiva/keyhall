@@ -3,6 +3,8 @@ import { and, desc, eq, inArray } from "drizzle-orm"
 import type { Target } from "../access.js"
 import { db } from "../db/index.js"
 import {
+  memberProject,
+  memberScope,
   memberSkill,
   project,
   type SkillFile,
@@ -291,13 +293,43 @@ export async function reachableSkills(
   } else if (target.kind === "project") {
     rows = await base.where(eq(skill.projectId, target.project.id))
   } else if (target.kind === "member") {
-    const granted = (
-      await db
+    const [direct, fromProjects, fromScopes] = await Promise.all([
+      db
         .select({ id: memberSkill.skillId })
         .from(memberSkill)
-        .where(eq(memberSkill.memberId, target.member.id))
-    ).map((r) => r.id)
-    rows = granted.length ? await base.where(inArray(skill.id, granted)) : []
+        .where(eq(memberSkill.memberId, target.member.id)),
+      db
+        .select({ id: skill.id })
+        .from(memberProject)
+        .innerJoin(project, eq(memberProject.projectId, project.id))
+        .innerJoin(skill, eq(skill.projectId, project.id))
+        .where(
+          and(
+            eq(memberProject.memberId, target.member.id),
+            eq(project.orgId, target.member.orgId)
+          )
+        ),
+      db
+        .select({ id: scopeSkill.skillId })
+        .from(memberScope)
+        .innerJoin(scopeSkill, eq(memberScope.scopeId, scopeSkill.scopeId))
+        .where(eq(memberScope.memberId, target.member.id)),
+    ])
+    const granted = [
+      ...new Set([
+        ...direct.map((r) => r.id),
+        ...fromProjects.map((r) => r.id),
+        ...fromScopes.map((r) => r.id),
+      ]),
+    ]
+    rows = granted.length
+      ? await base.where(
+          and(
+            inArray(skill.id, granted),
+            eq(project.orgId, target.member.orgId)
+          )
+        )
+      : []
   } else {
     const ids = (
       await db
