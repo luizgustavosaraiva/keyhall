@@ -9,6 +9,7 @@ import {
   connection,
   mcpTask,
   notificationChannel,
+  scriptVersion,
   secretVersion,
 } from "../db/schema.js"
 
@@ -56,6 +57,17 @@ db.transaction((tx) => {
         updatedAt: mcpTask.updatedAt,
       })
       .where(eq(mcpTask.id, task.id))
+      .run()
+  }
+  for (const row of tx.select().from(scriptVersion).all()) {
+    tx.update(scriptVersion)
+      .set({ secretEnc: encrypt(decrypt(row.secretEnc, oldKey), newKey) })
+      .where(
+        and(
+          eq(scriptVersion.connectionId, row.connectionId),
+          eq(scriptVersion.version, row.version)
+        )
+      )
       .run()
   }
   for (const v of versions) {

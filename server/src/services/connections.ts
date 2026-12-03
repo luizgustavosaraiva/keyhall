@@ -28,6 +28,13 @@ import {
   nativeFeatures,
 } from "../native/oauth2.js"
 import type { NativePlugin } from "../native/types.js"
+import { scriptConfig } from "../scripts-tools/schema.js"
+import {
+  publishScript,
+  scriptRefs,
+  scriptTools,
+  storedScriptRefs,
+} from "../scripts-tools/store.js"
 import { missingRefs, SECRET_NAME } from "../secrets/store.js"
 
 export class ServiceError extends Error {
@@ -188,6 +195,12 @@ export const connectionInput = z.discriminatedUnion("kind", [
     slug: connectionSlug,
     plugin: pluginSlug,
   }),
+  scriptConfig.extend({
+    kind: z.literal("script"),
+    projectId: z.string().min(1),
+    name: z.string().trim().min(1),
+    slug: connectionSlug,
+  }),
   nativeFields.extend({
     kind: z.literal("native"),
     projectId: z.string().min(1),
@@ -202,6 +215,7 @@ export type ConnectionRow = typeof connection.$inferSelect
 
 // Stored connection texts that may hold {{secret:…}} references.
 export function storedRefs(c: ConnectionRow) {
+  if (c.kind === "script") return storedScriptRefs(c.id)
   if (c.kind === "api") return [decrypt<string>(c.secretEnc) ?? ""]
   const refs = Object.values(decrypt<Record<string, string>>(c.secretEnc) ?? {})
   if (c.kind === "mcp") {
@@ -268,6 +282,7 @@ export const publicConnection = (c: ConnectionRow) => {
     slug: c.slug,
     name: c.name,
     kind: c.kind,
+    activeScriptVersion: c.activeScriptVersion,
     projectId: c.projectId,
     url: c.url,
     authHeader: c.authHeader,
@@ -426,6 +441,10 @@ export async function connectConnection(
     return connectStdio(conn)
   }
   if (conn.kind === "native") return connectNative(conn)
+  if (conn.kind === "script")
+    return conn.activeScriptVersion
+      ? { status: "connected" as const }
+      : { status: "error" as const, error: "No active script version" }
   const provider = new ConnectionOAuthProvider(conn)
   // OAuth client registered with another callback (keyhall changed host): register again.
   const info = provider.clientInformation()
@@ -484,6 +503,33 @@ export async function createConnection(data: ConnectionInput): Promise<{
       409,
       `a connection with identifier ${data.slug} already exists in this project`
     )
+  if (data.kind === "script") {
+    const missing = badRefs(scriptRefs(data), data.projectId)
+    if (missing.length) throw new ServiceError(400, refError(missing))
+    const created = db.transaction(() => {
+      const row = db
+        .insert(connection)
+        .values({
+          id: randomUUID(),
+          kind: "script",
+          name: data.name,
+          slug: data.slug,
+          projectId: data.projectId,
+          url: "",
+        })
+        .returning()
+        .get()
+      const published = publishScript(row, data, "1.0")
+      if (!published)
+        throw new Error("Could not publish initial script version")
+      return published
+    })
+    return {
+      connection: publicConnection(created),
+      row: created,
+      connectResult: { status: "connected" },
+    }
+  }
   const refs =
     data.kind === "api"
       ? [data.secret]
@@ -1044,7 +1090,9 @@ export async function listConnectionTools(conn: ConnectionRow) {
       ? { tools: operations(conn) }
       : conn.kind === "native"
         ? { tools: nativeTools(conn) }
-        : await withUpstream(conn, (client) => client.listTools())
+        : conn.kind === "script"
+          ? { tools: scriptTools(conn) }
+          : await withUpstream(conn, (client) => client.listTools())
   return tools.map((t) => ({
     name: t.name,
     description: t.description,

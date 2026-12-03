@@ -77,6 +77,23 @@ For APIs that don't have an MCP server:
    is downloaded again on every save. A file stays as uploaded, so you can trim a copy of the
    spec to the routes you want to expose and upload that.
 
+### A Custom Tool in TypeScript
+
+Choose **Custom Tool (TypeScript)** under **Custom**. Give each tool a name, a description,
+a JSON Schema for its arguments, and a TypeScript or JavaScript function body. For example,
+with an input schema that requires a numeric `a`, use `const next: number = args.a + 1; return next`.
+
+To call a service, put its hostname in **Allowed HTTP hosts** and use
+`await http(url, { method, headers, body })`. It returns `status`, `headers`, and the response
+body as text. Use `{{secret:NAME}}` or `{{env:NAME}}` in an HTTP header or URL. Declare direct
+vault references in the tool code and put reusable credentials under **HTTP credentials**.
+KeyHall resolves the references outside the script. Only allow hosts that you trust with
+those credentials. Scripts share the sandbox limits, including a limit of 20 HTTP calls per run.
+
+Choose **Configure** to publish an immutable version or activate an earlier one. Tools are
+available to tokens that reach the connection, subject to the same scopes and approvals as
+other tools.
+
 ## 3. Store keys as secrets (recommended)
 
 Instead of typing a key into each connection, store it once:

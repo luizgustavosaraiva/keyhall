@@ -134,6 +134,39 @@ export const pt: Record<keyof typeof en, string> = {
   "kind.api": "API HTTP",
   "kind.apiDescription":
     "API HTTP com chave fixa. A chave fica cifrada no keyhall e nunca chega aos consumidores.",
+  "kind.script": "Custom Tool (TypeScript)",
+  "kind.scriptDescription":
+    "Execute ferramentas TypeScript com uma lista explícita de hosts HTTP permitidos.",
+  "script.tool": "Ferramenta {number}",
+  "script.name": "Nome da ferramenta",
+  "script.description": "Descrição",
+  "script.schema": "Schema de entrada (JSON Schema)",
+  "script.code": "TypeScript ou JavaScript",
+  "script.codeHint":
+    "Use args para receber argumentos e await http(url, options) para acessar os hosts permitidos.",
+  "script.readOnly": "Indicar somente leitura",
+  "script.removeTool": "Remover ferramenta",
+  "script.addTool": "Adicionar ferramenta",
+  "script.hosts": "Hosts HTTP permitidos",
+  "script.hostsHint":
+    "Use nomes de host exatos, separados por espaços ou quebras de linha.",
+  "script.env": "Credenciais HTTP",
+  "script.envHint":
+    "Use {{env:NAME}} no cabeçalho HTTP ou na URL. Um valor vazio mantém a credencial existente.",
+  "script.envName": "Nome da variável",
+  "script.envValue": "Valor da variável",
+  "script.removeVariable": "Remover variável",
+  "script.addVariable": "Adicionar variável",
+  "script.version": "Número da versão",
+  "script.versionHint": "Deixe em branco para usar a próxima versão menor.",
+  "script.history": "Histórico de versões",
+  "script.active": "Ativa",
+  "script.activate": "Ativar",
+  "script.publish": "Publicar versão",
+  "script.confirmActivate": "Ativar a versão {version}?",
+  "script.activated": "Versão {version} ativada.",
+  "script.editHint":
+    "Salve as alterações em uma nova versão ou restaure uma versão anterior abaixo.",
   "kind.mcp": "MCP remoto",
   "kind.mcpDescription":
     "Servidor MCP remoto (Streamable HTTP), autorizado por OAuth logo depois de criado, ou por uma chave em Avançado.",

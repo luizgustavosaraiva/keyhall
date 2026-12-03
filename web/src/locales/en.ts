@@ -129,6 +129,38 @@ export const en = {
   "kind.api": "HTTP API",
   "kind.apiDescription":
     "An HTTP API with a fixed key. The key stays encrypted in keyhall and never reaches consumers.",
+  "kind.script": "Custom Tool (TypeScript)",
+  "kind.scriptDescription":
+    "Run TypeScript tools with an explicit HTTP allowlist.",
+  "script.tool": "Tool {number}",
+  "script.name": "Tool name",
+  "script.description": "Description",
+  "script.schema": "Input schema (JSON Schema)",
+  "script.code": "TypeScript or JavaScript",
+  "script.codeHint":
+    "Use args for input and await http(url, options) for allowed hosts.",
+  "script.readOnly": "Read-only hint",
+  "script.removeTool": "Remove tool",
+  "script.addTool": "Add tool",
+  "script.hosts": "Allowed HTTP hosts",
+  "script.hostsHint": "Use exact hostnames separated by spaces or new lines.",
+  "script.env": "HTTP credentials",
+  "script.envHint":
+    "Use {{env:NAME}} in an HTTP header or URL. An empty value keeps an existing credential.",
+  "script.envName": "Variable name",
+  "script.envValue": "Variable value",
+  "script.removeVariable": "Remove variable",
+  "script.addVariable": "Add variable",
+  "script.version": "Version number",
+  "script.versionHint": "Leave blank to choose the next minor version.",
+  "script.history": "Version history",
+  "script.active": "Active",
+  "script.activate": "Activate",
+  "script.publish": "Publish version",
+  "script.confirmActivate": "Activate version {version}?",
+  "script.activated": "Version {version} activated.",
+  "script.editHint":
+    "Save changes as a new version, or restore a previous version below.",
   "kind.mcp": "Remote MCP",
   "kind.mcpDescription":
     "A remote MCP server (Streamable HTTP), authorized with OAuth right after you create it, or with a key under Advanced.",

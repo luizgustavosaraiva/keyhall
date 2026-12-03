@@ -1,5 +1,5 @@
 import { readFile } from "node:fs/promises"
-import { createRequire } from "node:module"
+import { createRequire, stripTypeScriptTypes } from "node:module"
 import releaseSyncModule from "@jitl/quickjs-wasmfile-release-sync"
 import {
   newQuickJSWASMModuleFromVariant,
@@ -28,6 +28,7 @@ export const LIMITS = {
   memoryBytes: 128 * 1024 * 1024,
   stackBytes: 1024 * 1024,
   calls: 100,
+  httpCalls: 20,
   logLines: 100,
   // Runs at the same time; the rest wait their turn.
   concurrent: 4,
@@ -60,25 +61,44 @@ const freshQuickJS = async () =>
     })
   )
 
-let running = 0
-const queue: (() => void)[] = []
-async function slot() {
-  if (running >= LIMITS.concurrent)
-    await new Promise<void>((resolve) => queue.push(resolve))
-  running++
-  return () => {
-    running--
-    queue.shift()?.()
+function slots(capacity: number) {
+  let running = 0
+  const queue: (() => void)[] = []
+  return async () => {
+    if (running >= capacity)
+      await new Promise<void>((resolve) => queue.push(resolve))
+    else running++
+    return () => {
+      const next = queue.shift()
+      if (next) next()
+      else running--
+    }
   }
 }
+const codeSlot = slots(LIMITS.concurrent)
+// Code Mode can invoke a script while holding its own slot.
+const scriptSlot = slots(2)
 
-const PRELUDE = `
+type ScriptContext = {
+  args: Record<string, unknown>
+  http: (url: string, init: unknown, signal: AbortSignal) => Promise<unknown>
+}
+
+const CODE_PRELUDE = `
 globalThis.call = async (name, args) =>
   JSON.parse(await __call(String(name), JSON.stringify(args ?? {}) ?? "{}"))
 globalThis.tools = async (prefix) => {
   const all = JSON.parse(await __tools())
   return prefix ? all.filter((t) => t.name.startsWith(String(prefix))) : all
 }
+`
+
+const SCRIPT_PRELUDE = `
+globalThis.http = async (url, init) =>
+  JSON.parse(await __http(String(url), JSON.stringify(init) ?? "null"))
+`
+
+const CONSOLE_PRELUDE = `
 const __fmt = (a) => a.map((x) => (typeof x === "string" ? x : JSON.stringify(x))).join(" ")
 globalThis.console = Object.freeze({
   log: (...a) => __log(__fmt(a)),
@@ -94,12 +114,22 @@ function wrap(code: string) {
   const body = /^\s*async\s*(\(|function\b)/.test(code)
     ? `return await (${code.trim().replace(/;\s*$/, "")})()`
     : code
-  return `(async () => {
+  const source = `(async () => {
   const __r = await (async () => {
 ${body}
   })()
   return __r === undefined ? "null" : JSON.stringify(__r)
 })()`
+  try {
+    return stripTypeScriptTypes(source, { mode: "strip" })
+  } catch (error) {
+    // Keep QuickJS as the parser for JavaScript syntax Node's type stripper rejects.
+    if (
+      (error as NodeJS.ErrnoException).code === "ERR_INVALID_TYPESCRIPT_SYNTAX"
+    )
+      return source
+    throw error
+  }
 }
 
 export async function runCode(
@@ -107,9 +137,21 @@ export async function runCode(
   callTool: ToolCaller,
   listTools: ToolLister = async () => []
 ): Promise<RunResult> {
-  const release = await slot()
+  const release = await codeSlot()
   try {
-    return await run(code, callTool, listTools)
+    return await run(code, { callTool, listTools })
+  } finally {
+    release()
+  }
+}
+
+export async function runScript(
+  code: string,
+  script: ScriptContext
+): Promise<RunResult> {
+  const release = await scriptSlot()
+  try {
+    return await run(code, script)
   } finally {
     release()
   }
@@ -117,8 +159,7 @@ export async function runCode(
 
 async function run(
   code: string,
-  callTool: ToolCaller,
-  listTools: ToolLister
+  host: { callTool: ToolCaller; listTools: ToolLister } | ScriptContext
 ): Promise<RunResult> {
   const runtime = (await freshQuickJS()).newRuntime()
   runtime.setMaxStackSize(LIMITS.stackBytes)
@@ -126,6 +167,7 @@ async function run(
   runtime.setInterruptHandler(shouldInterruptAfterDeadline(deadline))
   const vm = runtime.newContext()
 
+  const stop = new AbortController()
   const logs: string[] = []
   const pending = new Set<QuickJSDeferredPromise>()
   let calls = 0
@@ -150,49 +192,81 @@ async function run(
       deferred.dispose()
       pump()
     }
-    work().then(
-      (value) =>
-        settle(() => {
-          const s = vm.newString(JSON.stringify(value ?? null))
-          deferred.resolve(s)
-          s.dispose()
-        }),
-      (error: unknown) =>
-        settle(() => {
-          const err = vm.newError(
-            error instanceof Error ? error.message : String(error)
-          )
-          deferred.reject(err)
-          err.dispose()
-        })
-    )
+    Promise.resolve()
+      .then(work)
+      .then(
+        (value) =>
+          settle(() => {
+            const s = vm.newString(JSON.stringify(value ?? null))
+            deferred.resolve(s)
+            s.dispose()
+          }),
+        (error: unknown) =>
+          settle(() => {
+            const err = vm.newError(
+              error instanceof Error ? error.message : String(error)
+            )
+            deferred.reject(err)
+            err.dispose()
+          })
+      )
     return deferred.handle
   }
-  const callFn = vm.newFunction("__call", (nameH, argsH) => {
-    const name = vm.getString(nameH)
-    const args = JSON.parse(vm.getString(argsH)) as unknown
-    if (++calls > LIMITS.calls)
-      return answer(async () => {
-        throw new Error(`More than ${LIMITS.calls} calls in one run`)
+  const addFunction = (
+    name: string,
+    handle: ReturnType<typeof vm.newFunction>
+  ) => {
+    vm.setProp(vm.global, name, handle)
+    handle.dispose()
+  }
+  addFunction("__log", logFn)
+  const script = "http" in host
+  if (script) {
+    addFunction(
+      "__http",
+      vm.newFunction("__http", (urlH, initH) => {
+        const url = vm.getString(urlH)
+        const init = JSON.parse(vm.getString(initH)) ?? undefined
+        return answer(async () => {
+          if (++calls > LIMITS.httpCalls)
+            throw new Error(
+              `More than ${LIMITS.httpCalls} HTTP requests in one run`
+            )
+          stop.signal.throwIfAborted()
+          return host.http(url, init, stop.signal)
+        })
       })
-    return answer(() => callTool(name, args))
-  })
-  // The catalog doesn't count as a call; it is read once per run.
-  let catalog: Promise<unknown> | undefined
-  const toolsFn = vm.newFunction("__tools", () =>
-    answer(() => (catalog ??= listTools()))
-  )
-  vm.setProp(vm.global, "__log", logFn)
-  vm.setProp(vm.global, "__call", callFn)
-  vm.setProp(vm.global, "__tools", toolsFn)
-  logFn.dispose()
-  callFn.dispose()
-  toolsFn.dispose()
+    )
+  } else {
+    addFunction(
+      "__call",
+      vm.newFunction("__call", (nameH, argsH) => {
+        const name = vm.getString(nameH)
+        const args = JSON.parse(vm.getString(argsH)) as unknown
+        if (++calls > LIMITS.calls)
+          return answer(async () => {
+            throw new Error(`More than ${LIMITS.calls} calls in one run`)
+          })
+        return answer(() => host.callTool(name, args))
+      })
+    )
+    // The catalog doesn't count as a call; it is read once per run.
+    let catalog: Promise<unknown> | undefined
+    addFunction(
+      "__tools",
+      vm.newFunction("__tools", () =>
+        answer(() => (catalog ??= host.listTools()))
+      )
+    )
+  }
 
   const fail = (error: string): RunResult => ({ ok: false, error, logs })
   let timer: NodeJS.Timeout | undefined
   try {
-    vm.unwrapResult(vm.evalCode(PRELUDE, "prelude.js")).dispose()
+    const prelude = script
+      ? `${CONSOLE_PRELUDE}${SCRIPT_PRELUDE}\nglobalThis.args = JSON.parse(${JSON.stringify(JSON.stringify(host.args))})`
+      : CONSOLE_PRELUDE + CODE_PRELUDE
+    vm.unwrapResult(vm.evalCode(prelude, "prelude.js")).dispose()
     const started = vm.evalCode(wrap(code), "agent.js")
     if (started.error) {
       const error = vm.dump(started.error)
@@ -224,6 +298,7 @@ async function run(
   } finally {
     clearTimeout(timer)
     closed = true
+    stop.abort()
     for (const d of pending) d.dispose()
     vm.dispose()
     runtime.dispose()
