@@ -114,6 +114,7 @@ export const scope = sqliteTable(
     projectId: text("project_id").references(() => project.id),
     slug: text("slug").notNull(),
     name: text("name").notNull(),
+    description: text("description"),
     ...timestamps,
   },
   (t) => [uniqueIndex("scope_org_slug_unique").on(t.orgId, t.slug)]
@@ -262,6 +263,19 @@ export const memberSecret = sqliteTable(
       .references(() => secret.id, { onDelete: "cascade" }),
   },
   (t) => [primaryKey({ columns: [t.memberId, t.secretId] })]
+)
+
+export const memberProject = sqliteTable(
+  "member_project",
+  {
+    memberId: text("member_id")
+      .notNull()
+      .references(() => member.id, { onDelete: "cascade" }),
+    projectId: text("project_id")
+      .notNull()
+      .references(() => project.id, { onDelete: "cascade" }),
+  },
+  (t) => [primaryKey({ columns: [t.memberId, t.projectId] })]
 )
 
 export type SkillFile = {

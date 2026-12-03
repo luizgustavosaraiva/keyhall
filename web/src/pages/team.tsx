@@ -1,4 +1,5 @@
 import {
+  FolderIcon,
   LinkIcon,
   MoreHorizontalIcon,
   SlidersHorizontalIcon,
@@ -43,14 +44,15 @@ import {
 } from "@/lib/api"
 import { useI18n } from "@/lib/i18n"
 
-// Grants as the editor holds them: the picker's value plus the scopes.
-type Grants = AccessValue & { scopeIds: string[] }
+// Grants as the editor holds them: the picker's value plus projects and scopes.
+type Grants = AccessValue & { projectIds: string[]; scopeIds: string[] }
 
 const grantsOf = (m: Member): Grants => ({
   connectionIds: Object.keys(m.connections),
   allowedTools: m.connections,
   secretIds: m.secretIds,
   skillIds: m.skillIds ?? [],
+  projectIds: m.projectIds ?? [],
   scopeIds: m.scopeIds,
 })
 
@@ -79,12 +81,18 @@ export function Team({
   const confirm = useConfirm()
   const { org } = view
   const [inviting, setInviting] = useState(false)
+  const [inviteProjectIds, setInviteProjectIds] = useState<string[]>([])
   const [link, setLink] = useState<{ member?: Member; url: string }>()
   const [editing, setEditing] = useState<Member>()
   const [grants, setGrants] = useState<Grants>()
   const [pending, setPending] = useState(false)
   const projectName = (id: string) =>
     org.projects.find((p) => p.id === id)?.name
+
+  function openInvite() {
+    setInviteProjectIds([])
+    setInviting(true)
+  }
 
   async function invite(e: FormEvent<HTMLFormElement>) {
     e.preventDefault()
@@ -93,9 +101,10 @@ export function Team({
     try {
       const { link: url } = await api<{ id: string; link: string }>(
         "/members",
-        { body: { orgId: org.id, email } }
+        { body: { orgId: org.id, email, projectIds: inviteProjectIds } }
       )
       setInviting(false)
+      setInviteProjectIds([])
       setLink({ url })
       reload()
     } catch (err) {
@@ -137,6 +146,7 @@ export function Team({
               grants.allowedTools[id] ?? null,
             ])
           ),
+          projectIds: grants.projectIds,
           scopeIds: grants.scopeIds,
           secretIds: grants.secretIds,
           skillIds: grants.skillIds,
@@ -170,6 +180,9 @@ export function Team({
 
   const summary = (m: Member) =>
     [
+      ...(m.projectIds?.length
+        ? [t("team.countProjects", { n: m.projectIds.length })]
+        : []),
       t("team.countConnections", { n: Object.keys(m.connections).length }),
       t("team.countScopes", { n: m.scopeIds.length }),
       t("team.countSecrets", { n: m.secretIds.length }),
@@ -195,7 +208,7 @@ export function Team({
         title={t("team.title")}
         description={t("team.description", { org: org.name })}
         action={
-          <Button onClick={() => setInviting(true)}>
+          <Button onClick={openInvite}>
             <UserPlusIcon />
             {t("team.invite")}
           </Button>
@@ -208,7 +221,7 @@ export function Team({
           title={t("team.emptyTitle")}
           description={t("team.emptyDescription")}
           action={
-            <Button variant="outline" onClick={() => setInviting(true)}>
+            <Button variant="outline" onClick={openInvite}>
               <UserPlusIcon />
               {t("team.invite")}
             </Button>
@@ -233,6 +246,19 @@ export function Team({
                     {m.name ? `${m.email} · ` : ""}
                     {summary(m)}
                   </span>
+                  {(m.projectIds?.length ?? 0) > 0 && (
+                    <div className="mt-1 flex flex-wrap gap-1.5">
+                      {m.projectIds.map((pid) => (
+                        <span
+                          key={pid}
+                          className="bg-muted text-muted-foreground inline-flex h-5 items-center gap-1 rounded-full px-2 text-xs"
+                        >
+                          <FolderIcon className="size-3" />
+                          {projectName(pid) ?? pid}
+                        </span>
+                      ))}
+                    </div>
+                  )}
                 </div>
               </div>
               <div className="order-last flex basis-full items-center gap-2 max-sm:pl-13 sm:order-none sm:basis-auto">
@@ -300,6 +326,41 @@ export function Team({
                 autoFocus
               />
             </Field>
+            {org.projects.length > 0 && (
+              <Field>
+                <FieldLabel>{t("team.inviteProjects")}</FieldLabel>
+                <FieldDescription>
+                  {t("team.inviteProjectsHint")}
+                </FieldDescription>
+                <div className="bg-muted/40 ring-border flex max-h-40 flex-col gap-1 overflow-y-auto rounded-xl p-2 ring-1 ring-inset">
+                  {org.projects.map((p) => (
+                    <div
+                      key={p.id}
+                      className="hover:bg-card/60 flex items-center gap-2.5 rounded-lg px-2 py-1.5"
+                    >
+                      <Checkbox
+                        id={`inv-proj-${p.id}`}
+                        checked={inviteProjectIds.includes(p.id)}
+                        onCheckedChange={(checked) =>
+                          setInviteProjectIds((prev) =>
+                            checked
+                              ? [...prev, p.id]
+                              : prev.filter((id) => id !== p.id)
+                          )
+                        }
+                      />
+                      <label
+                        htmlFor={`inv-proj-${p.id}`}
+                        className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 text-sm"
+                      >
+                        <FolderIcon className="text-muted-foreground size-3.5 shrink-0" />
+                        <span className="truncate font-medium">{p.name}</span>
+                      </label>
+                    </div>
+                  ))}
+                </div>
+              </Field>
+            )}
             <DialogFooter>
               <Button
                 type="button"
@@ -368,45 +429,86 @@ export function Team({
                 value={grants}
                 onChange={(v) => setGrants({ ...grants, ...v })}
                 extra={
-                  scopes.length > 0 && (
-                    <>
-                      <span className="text-muted-foreground mt-3 px-2 pt-1 pb-1.5 text-xs font-medium">
-                        {t("team.scopes")}
-                      </span>
-                      {scopes.map((s) => (
-                        <div
-                          key={s.id}
-                          className="hover:bg-card/60 flex items-center gap-2.5 rounded-xl px-2 py-2"
-                        >
-                          <Checkbox
-                            id={`ms-${s.id}`}
-                            checked={grants.scopeIds.includes(s.id)}
-                            onCheckedChange={(checked) =>
-                              setGrants({
-                                ...grants,
-                                scopeIds: checked
-                                  ? [...grants.scopeIds, s.id]
-                                  : grants.scopeIds.filter((x) => x !== s.id),
-                              })
-                            }
-                          />
-                          <label
-                            htmlFor={`ms-${s.id}`}
-                            className="flex min-w-0 flex-1 cursor-pointer flex-col"
+                  <>
+                    {org.projects.length > 0 && (
+                      <>
+                        <span className="text-muted-foreground mt-3 px-2 pt-1 pb-1.5 text-xs font-medium">
+                          {t("team.projects")}
+                        </span>
+                        {org.projects.map((p) => (
+                          <div
+                            key={p.id}
+                            className="hover:bg-card/60 flex items-center gap-2.5 rounded-xl px-2 py-2"
                           >
-                            <span className="truncate text-sm font-medium">
-                              {s.name}
-                            </span>
-                            <span className="text-muted-foreground truncate text-xs">
-                              {t("team.scopeHint", {
-                                n: s.connectionIds.length,
-                              })}
-                            </span>
-                          </label>
-                        </div>
-                      ))}
-                    </>
-                  )
+                            <Checkbox
+                              id={`mp-${p.id}`}
+                              checked={grants.projectIds.includes(p.id)}
+                              onCheckedChange={(checked) =>
+                                setGrants({
+                                  ...grants,
+                                  projectIds: checked
+                                    ? [...grants.projectIds, p.id]
+                                    : grants.projectIds.filter(
+                                        (x) => x !== p.id
+                                      ),
+                                })
+                              }
+                            />
+                            <label
+                              htmlFor={`mp-${p.id}`}
+                              className="flex min-w-0 flex-1 cursor-pointer flex-col"
+                            >
+                              <span className="truncate text-sm font-medium">
+                                {p.name}
+                              </span>
+                              <span className="text-muted-foreground truncate text-xs">
+                                {t("team.projectHint")}
+                              </span>
+                            </label>
+                          </div>
+                        ))}
+                      </>
+                    )}
+                    {scopes.length > 0 && (
+                      <>
+                        <span className="text-muted-foreground mt-3 px-2 pt-1 pb-1.5 text-xs font-medium">
+                          {t("team.scopes")}
+                        </span>
+                        {scopes.map((s) => (
+                          <div
+                            key={s.id}
+                            className="hover:bg-card/60 flex items-center gap-2.5 rounded-xl px-2 py-2"
+                          >
+                            <Checkbox
+                              id={`ms-${s.id}`}
+                              checked={grants.scopeIds.includes(s.id)}
+                              onCheckedChange={(checked) =>
+                                setGrants({
+                                  ...grants,
+                                  scopeIds: checked
+                                    ? [...grants.scopeIds, s.id]
+                                    : grants.scopeIds.filter((x) => x !== s.id),
+                                })
+                              }
+                            />
+                            <label
+                              htmlFor={`ms-${s.id}`}
+                              className="flex min-w-0 flex-1 cursor-pointer flex-col"
+                            >
+                              <span className="truncate text-sm font-medium">
+                                {s.name}
+                              </span>
+                              <span className="text-muted-foreground truncate text-xs">
+                                {t("team.scopeHint", {
+                                  n: s.connectionIds.length,
+                                })}
+                              </span>
+                            </label>
+                          </div>
+                        ))}
+                      </>
+                    )}
+                  </>
                 }
               />
               <FieldDescription>{t("team.accessHint")}</FieldDescription>

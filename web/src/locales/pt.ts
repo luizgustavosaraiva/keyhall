@@ -311,8 +311,10 @@ export const pt: Record<keyof typeof en, string> = {
   "scopes.deleteDescription":
     "Os tokens deste escopo param de funcionar na hora.",
   "scopes.deleteTitle": "Excluir {name}?",
+  "scopes.descriptionField": "Descrição (opcional)",
   "scopes.descriptionOrg":
     "Escopos da organização podem juntar conexões de projetos diferentes; o projeto entra no nome das ferramentas.",
+  "scopes.descriptionPlaceholder": "Para que serve este papel ou escopo",
   "scopes.descriptionProject":
     "Um escopo é um conjunto escolhido de conexões e ferramentas de {project}. Cada token só enxerga o seu escopo.",
   "scopes.edit": "Editar ferramentas",
@@ -324,6 +326,9 @@ export const pt: Record<keyof typeof en, string> = {
   "scopes.include": "Incluir conexão",
   "scopes.levelOrg": "Organização inteira",
   "scopes.levelProject": "Projeto {project}",
+  "scopes.memberCount": "{n} membros",
+  "scopes.memberCount_one": "1 membro",
+  "scopes.members": "Membros",
   "scopes.new": "Novo escopo",
   "scopes.noConnections": "Sem conexões",
   "scopes.noneSelected":
@@ -636,19 +641,24 @@ export const pt: Record<keyof typeof en, string> = {
   "member.nav": "Seu espaço",
   "member.noneDescription": "Você não é mais membro de nenhuma organização.",
   "member.noneTitle": "Nenhuma organização",
+  "member.projects": "Projetos",
+  "member.projectsHint":
+    "Acesso completo a todas as conexões, secrets e skills destes projetos.",
   "member.role": "Membro",
   "member.scopesHint":
     "Conjuntos prontos de conexões e ferramentas. Um token de escopo alcança só ele.",
   "nav.team": "Equipe",
   "team.access": "Acesso",
   "team.accessDescription":
-    "Escolha o que esta pessoa pode usar: conexões (todas as ferramentas ou só algumas), secrets e escopos. As mudanças valem na próxima chamada dela.",
+    "Escolha o que esta pessoa pode usar: projetos, conexões (todas as ferramentas ou só algumas), secrets e escopos. As mudanças valem na próxima chamada dela.",
   "team.accessHint":
     "Membros usam o que for liberado aqui, mas nunca veem endereços, headers ou credenciais, e não editam nada.",
   "team.accessTitle": "Acesso de {name}",
   "team.active": "Ativo",
   "team.countConnections": "{n} conexões",
   "team.countConnections_one": "1 conexão",
+  "team.countProjects": "{n} projetos",
+  "team.countProjects_one": "1 projeto",
   "team.countScopes": "{n} escopos",
   "team.countScopes_one": "1 escopo",
   "team.countSecrets": "{n} secrets",
@@ -666,11 +676,16 @@ export const pt: Record<keyof typeof en, string> = {
   "team.inviteDescription":
     "O keyhall gera um link para você enviar. A pessoa entra com senha ou com Google, usando este e-mail.",
   "team.invitedUntil": "Link válido até {date}",
+  "team.inviteProjects": "Projetos (opcional)",
+  "team.inviteProjectsHint":
+    "Libera acesso completo aos projetos marcados imediatamente.",
   "team.inviteTitle": "Convidar para {org}",
   "team.linkDescription":
     "Envie este link para a pessoa. Ele funciona uma vez, por 7 dias, e só aparece agora; dá para gerar outro no menu do membro.",
   "team.linkTitle": "Link de convite",
   "team.newLink": "Novo link de convite",
+  "team.projectHint": "Todas as conexões, secrets e skills",
+  "team.projects": "Projetos",
   "team.remove": "Remover",
   "team.removeDescription":
     "Os tokens da pessoa param na hora. Se ela não estiver em outra organização, a conta também é apagada.",

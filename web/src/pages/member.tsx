@@ -2,6 +2,7 @@ import {
   Building2Icon,
   CheckIcon,
   ChevronsUpDownIcon,
+  FolderIcon,
   KeyRoundIcon,
   LayersIcon,
   LockKeyholeIcon,
@@ -91,11 +92,14 @@ export function MemberHome({
   if (!reach) return null
   const current = reach.find((r) => r.org.id === orgId) ?? reach[0]
   const scopeIds = new Set(current?.scopes.map((s) => s.id))
-  // Tokens of this organization: its grants, or one of its scopes.
+  const projectIds = new Set(current?.projects?.map((p) => p.id))
+  // Tokens of this organization: its grants, or one of its projects or scopes.
   const orgTokens = tokens.filter((tk) =>
     tk.target.kind === "member"
       ? tk.target.id === current?.memberId
-      : scopeIds.has(tk.target.id)
+      : tk.target.kind === "project"
+        ? projectIds.has(tk.target.id)
+        : scopeIds.has(tk.target.id)
   )
   const actions = {
     changePassword: () => setChangingPassword(true),
@@ -233,8 +237,12 @@ export function MemberHome({
 
 function Access({ reach }: { reach: Reach }) {
   const { t } = useI18n()
+  const projects = reach.projects ?? []
   const empty =
-    !reach.connections.length && !reach.scopes.length && !reach.secrets.length
+    !projects.length &&
+    !reach.connections.length &&
+    !reach.scopes.length &&
+    !reach.secrets.length
   return (
     <>
       <PageHeader
@@ -249,6 +257,28 @@ function Access({ reach }: { reach: Reach }) {
         />
       ) : (
         <div className="flex flex-col gap-8">
+          {projects.length > 0 && (
+            <section className="flex flex-col gap-3">
+              <h2 className="text-muted-foreground flex items-center gap-2 text-sm font-medium">
+                <FolderIcon className="size-4" />
+                {t("member.projects")}
+              </h2>
+              <p className="text-muted-foreground -mt-1 text-xs">
+                {t("member.projectsHint")}
+              </p>
+              <div className="flex flex-wrap gap-2">
+                {projects.map((p) => (
+                  <span
+                    key={p.id}
+                    className="bg-muted inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-sm"
+                  >
+                    <FolderIcon className="text-muted-foreground size-3.5" />
+                    {p.name}
+                  </span>
+                ))}
+              </div>
+            </section>
+          )}
           {reach.connections.length > 0 && (
             <section className="flex flex-col gap-3">
               <h2 className="text-muted-foreground flex items-center gap-2 text-sm font-medium">

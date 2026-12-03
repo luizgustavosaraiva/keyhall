@@ -10,6 +10,7 @@ import {
   connection,
   member,
   memberConnection,
+  memberProject,
   memberScope,
   memberSecret,
   memberSkill,
@@ -55,12 +56,16 @@ const status = (m: Member) =>
 
 async function grantsOf(memberIds: string[]) {
   if (!memberIds.length)
-    return { conns: [], scopes: [], secrets: [], skills: [] }
-  const [conns, scopes, secrets, skills] = await Promise.all([
+    return { conns: [], projects: [], scopes: [], secrets: [], skills: [] }
+  const [conns, projects, scopes, secrets, skills] = await Promise.all([
     db
       .select()
       .from(memberConnection)
       .where(inArray(memberConnection.memberId, memberIds)),
+    db
+      .select()
+      .from(memberProject)
+      .where(inArray(memberProject.memberId, memberIds)),
     db
       .select()
       .from(memberScope)
@@ -74,12 +79,13 @@ async function grantsOf(memberIds: string[]) {
       .from(memberSkill)
       .where(inArray(memberSkill.memberId, memberIds)),
   ])
-  return { conns, scopes, secrets, skills }
+  return { conns, projects, scopes, secrets, skills }
 }
 
 const grantsInput = z.object({
   // Per connection: allowed tools; null = all, including future ones.
   connections: z.record(z.string(), z.array(z.string()).nullable()).default({}),
+  projectIds: z.array(z.string()).default([]),
   scopeIds: z.array(z.string()).default([]),
   secretIds: z.array(z.string()).default([]),
   skillIds: z.array(z.string()).default([]),
@@ -88,13 +94,21 @@ const grantsInput = z.object({
 // Ids outside the member's organization are refused, so a grant never crosses organizations.
 async function foreignIds(orgId: string, g: z.infer<typeof grantsInput>) {
   const connIds = Object.keys(g.connections)
-  const [conns, scopes, secrets, skills] = await Promise.all([
+  const [conns, projects, scopes, secrets, skills] = await Promise.all([
     connIds.length
       ? db
           .select({ id: connection.id })
           .from(connection)
           .innerJoin(project, eq(connection.projectId, project.id))
           .where(and(inArray(connection.id, connIds), eq(project.orgId, orgId)))
+      : [],
+    g.projectIds.length
+      ? db
+          .select({ id: project.id })
+          .from(project)
+          .where(
+            and(inArray(project.id, g.projectIds), eq(project.orgId, orgId))
+          )
       : [],
     g.scopeIds.length
       ? db
@@ -118,11 +132,15 @@ async function foreignIds(orgId: string, g: z.infer<typeof grantsInput>) {
       : [],
   ])
   const known = new Set(
-    [...conns, ...scopes, ...secrets, ...skills].map((r) => r.id)
+    [...conns, ...projects, ...scopes, ...secrets, ...skills].map((r) => r.id)
   )
-  return [...connIds, ...g.scopeIds, ...g.secretIds, ...g.skillIds].filter(
-    (id) => !known.has(id)
-  )
+  return [
+    ...connIds,
+    ...g.projectIds,
+    ...g.scopeIds,
+    ...g.secretIds,
+    ...g.skillIds,
+  ].filter((id) => !known.has(id))
 }
 
 // Removing someone's last membership removes the account too: their sessions and tokens end.
@@ -163,6 +181,9 @@ export const adminTeam = new Hono<AdminEnv>()
             .filter((x) => x.memberId === m.id)
             .map((x) => [x.connectionId, x.allowedTools ?? null])
         ),
+        projectIds: g.projects
+          .filter((x) => x.memberId === m.id)
+          .map((x) => x.projectId),
         scopeIds: g.scopes
           .filter((x) => x.memberId === m.id)
           .map((x) => x.scopeId),
@@ -177,7 +198,11 @@ export const adminTeam = new Hono<AdminEnv>()
   })
   .post("/", async (c) => {
     const input = z
-      .object({ orgId: z.string().min(1), email: z.email() })
+      .object({
+        orgId: z.string().min(1),
+        email: z.email(),
+        projectIds: z.array(z.string()).default([]),
+      })
       .safeParse(await c.req.json())
     if (!input.success)
       return c.json({ error: z.prettifyError(input.error) }, 400)
@@ -187,6 +212,21 @@ export const adminTeam = new Hono<AdminEnv>()
       .from(organization)
       .where(eq(organization.id, input.data.orgId))
     if (!org) return c.json({ error: "organization not found" }, 404)
+    const projectIds = [...new Set(input.data.projectIds)]
+    if (projectIds.length) {
+      const foreign = await foreignIds(org.id, {
+        connections: {},
+        projectIds,
+        scopeIds: [],
+        secretIds: [],
+        skillIds: [],
+      })
+      if (foreign.length)
+        return c.json(
+          { error: `not in this organization: ${foreign.join(", ")}` },
+          400
+        )
+    }
     const [existing] = await db
       .select({ role: user.role })
       .from(user)
@@ -201,12 +241,20 @@ export const adminTeam = new Hono<AdminEnv>()
       return c.json({ error: "already invited to this organization" }, 409)
     const { code: _, link, ...invite } = newInvite()
     const id = randomUUID()
-    await db.insert(member).values({
-      id,
-      orgId: org.id,
-      email,
-      invitedBy: c.get("session").user.email,
-      ...invite,
+    db.transaction((tx) => {
+      tx.insert(member)
+        .values({
+          id,
+          orgId: org.id,
+          email,
+          invitedBy: c.get("session").user.email,
+          ...invite,
+        })
+        .run()
+      if (projectIds.length)
+        tx.insert(memberProject)
+          .values(projectIds.map((projectId) => ({ memberId: id, projectId })))
+          .run()
     })
     // The plain link exists only in this response.
     return c.json({ id, link }, 201)
@@ -237,11 +285,17 @@ export const adminTeam = new Hono<AdminEnv>()
         { error: `not in this organization: ${foreign.join(", ")}` },
         400
       )
-    const { connections, scopeIds, secretIds, skillIds } = input.data
+    const { connections, projectIds, scopeIds, secretIds, skillIds } =
+      input.data
+    const uniqueProjectIds = [...new Set(projectIds)]
+    const uniqueScopeIds = [...new Set(scopeIds)]
+    const uniqueSecretIds = [...new Set(secretIds)]
+    const uniqueSkillIds = [...new Set(skillIds)]
     db.transaction((tx) => {
       tx.delete(memberConnection)
         .where(eq(memberConnection.memberId, m.id))
         .run()
+      tx.delete(memberProject).where(eq(memberProject.memberId, m.id)).run()
       tx.delete(memberScope).where(eq(memberScope.memberId, m.id)).run()
       tx.delete(memberSecret).where(eq(memberSecret.memberId, m.id)).run()
       tx.delete(memberSkill).where(eq(memberSkill.memberId, m.id)).run()
@@ -256,17 +310,29 @@ export const adminTeam = new Hono<AdminEnv>()
             }))
           )
           .run()
-      if (scopeIds.length)
+      if (uniqueProjectIds.length)
+        tx.insert(memberProject)
+          .values(
+            uniqueProjectIds.map((projectId) => ({ memberId: m.id, projectId }))
+          )
+          .run()
+      if (uniqueScopeIds.length)
         tx.insert(memberScope)
-          .values(scopeIds.map((scopeId) => ({ memberId: m.id, scopeId })))
+          .values(
+            uniqueScopeIds.map((scopeId) => ({ memberId: m.id, scopeId }))
+          )
           .run()
-      if (secretIds.length)
+      if (uniqueSecretIds.length)
         tx.insert(memberSecret)
-          .values(secretIds.map((secretId) => ({ memberId: m.id, secretId })))
+          .values(
+            uniqueSecretIds.map((secretId) => ({ memberId: m.id, secretId }))
+          )
           .run()
-      if (skillIds.length)
+      if (uniqueSkillIds.length)
         tx.insert(memberSkill)
-          .values(skillIds.map((skillId) => ({ memberId: m.id, skillId })))
+          .values(
+            uniqueSkillIds.map((skillId) => ({ memberId: m.id, skillId }))
+          )
           .run()
     })
     return c.body(null, 204)
@@ -373,7 +439,7 @@ export const invite = new Hono()
 const tokenInput = z.object({
   name: z.string().min(1),
   target: z.object({
-    kind: z.enum(["member", "scope"]),
+    kind: z.enum(["member", "project", "scope"]),
     id: z.string().min(1),
   }),
   expiresInDays: z.number().int().positive().optional(),
@@ -394,7 +460,7 @@ export const me = new Hono<AdminEnv>()
       .orderBy(organization.name)
     const ids = rows.map((r) => r.member.id)
     if (!ids.length) return c.json([])
-    const [conns, scopes, secrets] = await Promise.all([
+    const [conns, projects, scopes, secrets] = await Promise.all([
       db
         .select({
           memberId: memberConnection.memberId,
@@ -406,6 +472,11 @@ export const me = new Hono<AdminEnv>()
         .innerJoin(connection, eq(memberConnection.connectionId, connection.id))
         .innerJoin(project, eq(connection.projectId, project.id))
         .where(inArray(memberConnection.memberId, ids)),
+      db
+        .select({ memberId: memberProject.memberId, project })
+        .from(memberProject)
+        .innerJoin(project, eq(memberProject.projectId, project.id))
+        .where(inArray(memberProject.memberId, ids)),
       db
         .select({ memberId: memberScope.memberId, scope })
         .from(memberScope)
@@ -423,6 +494,9 @@ export const me = new Hono<AdminEnv>()
       rows.map(({ member: m, org }) => ({
         memberId: m.id,
         org: { id: org.id, name: org.name, slug: org.slug },
+        projects: projects
+          .filter((x) => x.memberId === m.id)
+          .map(({ project: p }) => ({ id: p.id, name: p.name, slug: p.slug })),
         connections: conns
           .filter((x) => x.memberId === m.id)
           .map(({ conn, project: p, allowedTools }) => ({
@@ -462,7 +536,9 @@ export const me = new Hono<AdminEnv>()
           start: k.start,
           target: p.member?.[0]
             ? { kind: "member", id: p.member[0] }
-            : { kind: "scope", id: p.scope?.[0] ?? "" },
+            : p.project?.[0]
+              ? { kind: "project", id: p.project[0] }
+              : { kind: "scope", id: p.scope?.[0] ?? "" },
           mode: toolMode(k.metadata),
           audience: tokenAudience(k.metadata),
           expiresAt: k.expiresAt,

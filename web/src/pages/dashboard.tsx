@@ -439,6 +439,7 @@ export function Dashboard({
               connections={inView.orgConnections}
               secrets={inView.orgSecrets}
               skills={inView.orgSkills}
+              members={inView.members}
               reload={reload}
             />
           )}
