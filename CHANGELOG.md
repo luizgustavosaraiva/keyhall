@@ -4,6 +4,42 @@ All notable changes to keyhall are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.0] - 2026-12-03
+
+### Added
+
+- **Settings page & encrypted email delivery**: new admin-only **Settings** page to configure
+  outgoing email (**Resend** or **SMTP**, credentials encrypted with AES-256-GCM and covered by
+  `key:rotate`, with test email button) and organization-wide member policies (toggle to disable
+  manual `kh_` token creation for members).
+- **Zero-friction member OAuth & passwordless Email OTP**: pre-authorized members can sign in with
+  a 6-digit email OTP code (SHA-256 hashed, 10-min TTL, rate-limited, anti-enumeration) directly
+  from an MCP client's OAuth flow, automatically activating pending invitations, with a simplified
+  1-click OAuth consent screen and centralized admin visibility/revocation of all member tokens.
+- **Reusable Roles/Groups & project-level member access**: admins can grant whole projects to
+  members (`member_project`, evaluated dynamically on every MCP/REST call), add descriptions to
+  roles/scopes, and manage role membership directly from **Scopes** and **Team**.
+- **Granular tool argument policies (`Allow` / `Deny` & `Lock` / `Inject`)**: per-role and
+  per-member parameter rules on connections (RE2-safe, prototype-pollution hardened) that restrict
+  or unconditionally inject/lock tool arguments before reaching upstream — enforced across **MCP
+  Tools Mode**, **Code Mode**, **MCP Tasks**, and **`/api/proxy`**, with a visual editor in
+  `AccessPicker`.
+- **Token audience selector in the panel**: exposed **Token audience** (`MCP` | `REST` |
+  `MCP + REST`) in token creation, editing, and list badges with explicit warnings when `REST`
+  access is enabled.
+
+### Security
+
+- **Least-privilege default for manual tokens**: manual tokens created via `/api/admin/tokens` and
+  `/api/me/tokens` now default to `audience: "mcp"` (rejected with `403` on `/api/secrets`), closing
+  the gap where a manually created token pasted into an agent config could bypass "Readable by
+  agents".
+- **Refreshed Docker base image**: updated `node:24-slim` digest in `Dockerfile` to pick up latest
+  Debian and npm security patches (fixes #41).
+- **Clarified `stdio` security model**: documented in `docs/security.md` that while `*_FILE` avoids
+  `/proc/1/environ`, `stdio` child processes running under the same UID (`node`) can still read
+  files accessible to `node`.
+
 ## [0.4.0] - 2026-12-02
 
 ### Added
