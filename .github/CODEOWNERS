@@ -1,2 +1,9 @@
-# Every change needs a review from the maintainer.
-* @luizgustavosaraiva
+# Security-critical paths require owner review before merge.
+/server/src/access.ts @luizgustavosaraiva
+/server/src/auth.ts @luizgustavosaraiva
+/server/src/crypto.ts @luizgustavosaraiva
+/server/src/approvals.ts @luizgustavosaraiva
+/server/src/approval-rules.ts @luizgustavosaraiva
+/server/src/routes/ @luizgustavosaraiva
+/server/src/mcp/ @luizgustavosaraiva
+/.github/workflows/ @luizgustavosaraiva

@@ -1235,7 +1235,7 @@ async function handleAdminTool(
 
 export async function handleAdminMcp(access: AdminMcpAccess, req: Request) {
   const server = new Server(
-    { name: "keyhall-admin", version: "0.3.1" },
+    { name: "keyhall-admin", version: "0.4.0" },
     { capabilities: { tools: {} } }
   )
   server.setRequestHandler(ListToolsRequestSchema, async () => ({
