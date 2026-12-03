@@ -1,4 +1,5 @@
 import { and, eq, inArray, or, type SQL } from "drizzle-orm"
+import type { ToolArgPolicy } from "./arg-policies.js"
 import { auth } from "./auth.js"
 import { db } from "./db/index.js"
 import {
@@ -30,6 +31,7 @@ export type Link = {
   project: typeof project.$inferSelect
   // null = every tool of the connection, including future ones.
   allowedTools: string[] | null
+  argPolicies: ToolArgPolicy[] | null
   // Prepended to each tool name: <connection>__ or <project>__<connection>__.
   prefix: string
 }
@@ -225,6 +227,7 @@ export async function linksFor(target: Target): Promise<Link[]> {
           conn: connection,
           project,
           allowedTools: memberConnection.allowedTools,
+          argPolicies: memberConnection.argPolicies,
         })
         .from(memberConnection)
         .innerJoin(connection, eq(memberConnection.connectionId, connection.id))
@@ -254,6 +257,7 @@ export async function linksFor(target: Target): Promise<Link[]> {
           conn: connection,
           project,
           allowedTools: scopeConnection.allowedTools,
+          argPolicies: scopeConnection.argPolicies,
         })
         .from(memberScope)
         .innerJoin(scope, eq(memberScope.scopeId, scope.id))
@@ -276,7 +280,8 @@ export async function linksFor(target: Target): Promise<Link[]> {
     const merge = (
       conn: typeof connection.$inferSelect,
       p: typeof project.$inferSelect,
-      allowedTools: string[] | null
+      allowedTools: string[] | null,
+      argPolicies: ToolArgPolicy[] | null
     ) => {
       const existing = byConn.get(conn.id)
       if (!existing) {
@@ -284,6 +289,7 @@ export async function linksFor(target: Target): Promise<Link[]> {
           conn,
           project: p,
           allowedTools: allowedTools ? [...new Set(allowedTools)] : null,
+          argPolicies: argPolicies?.length ? [...argPolicies] : null,
           prefix: `${p.slug}${SEP}${conn.slug}${SEP}`,
         })
         return
@@ -295,11 +301,16 @@ export async function linksFor(target: Target): Promise<Link[]> {
           ...new Set([...existing.allowedTools, ...allowedTools]),
         ]
       }
+      if (argPolicies?.length) {
+        existing.argPolicies = [...(existing.argPolicies ?? []), ...argPolicies]
+      }
     }
 
-    for (const r of directRows) merge(r.conn, r.project, r.allowedTools ?? null)
-    for (const r of projectRows) merge(r.conn, r.project, null)
-    for (const r of scopeRows) merge(r.conn, r.project, r.allowedTools ?? null)
+    for (const r of directRows)
+      merge(r.conn, r.project, r.allowedTools ?? null, r.argPolicies ?? null)
+    for (const r of projectRows) merge(r.conn, r.project, null, null)
+    for (const r of scopeRows)
+      merge(r.conn, r.project, r.allowedTools ?? null, r.argPolicies ?? null)
 
     return [...byConn.values()]
   }
@@ -319,6 +330,7 @@ export async function linksFor(target: Target): Promise<Link[]> {
       conn,
       project: p,
       allowedTools: null,
+      argPolicies: null,
       prefix: `${p.slug}${SEP}${conn.slug}${SEP}`,
     }))
   }
@@ -330,6 +342,7 @@ export async function linksFor(target: Target): Promise<Link[]> {
       conn,
       project: p,
       allowedTools: null,
+      argPolicies: null,
       prefix: `${conn.slug}${SEP}`,
     }))
   }
@@ -338,6 +351,7 @@ export async function linksFor(target: Target): Promise<Link[]> {
       conn: connection,
       project,
       allowedTools: scopeConnection.allowedTools,
+      argPolicies: scopeConnection.argPolicies,
     })
     .from(scopeConnection)
     .innerJoin(connection, eq(scopeConnection.connectionId, connection.id))
@@ -345,10 +359,11 @@ export async function linksFor(target: Target): Promise<Link[]> {
     .where(eq(scopeConnection.scopeId, target.scope.id))
   // Project scope: plain names. An organization scope spans projects, so the project joins the name.
   const multi = target.scope.projectId === null
-  return rows.map(({ conn, project: p, allowedTools }) => ({
+  return rows.map(({ conn, project: p, allowedTools, argPolicies }) => ({
     conn,
     project: p,
     allowedTools: allowedTools ?? null,
+    argPolicies: argPolicies ?? null,
     prefix: multi ? `${p.slug}${SEP}${conn.slug}${SEP}` : `${conn.slug}${SEP}`,
   }))
 }

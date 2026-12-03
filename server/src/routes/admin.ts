@@ -10,6 +10,7 @@ import {
   tokenRateLimit,
   toolMode,
 } from "../access.js"
+import { toolArgPolicy } from "../arg-policies.js"
 import { auth } from "../auth.js"
 import { catalogIcon, publicCatalog } from "../catalog.js"
 import { decrypt, encrypt } from "../crypto.js"
@@ -100,6 +101,8 @@ const scopeInput = z.object({
   allowedTools: z
     .record(z.string(), z.array(z.string()).nullable())
     .default({}),
+  // Per connection: argument policies (lock/allow/deny).
+  argPolicies: z.record(z.string(), z.array(toolArgPolicy).max(50)).default({}),
 })
 
 async function membersOutOfOrg(orgId: string, memberIds: string[]) {
@@ -757,6 +760,11 @@ export const admin = new Hono<AdminEnv>()
             .filter((l) => l.scopeId === s.id)
             .map((l) => [l.connectionId, l.allowedTools ?? null])
         ),
+        argPolicies: Object.fromEntries(
+          links
+            .filter((l) => l.scopeId === s.id && l.argPolicies?.length)
+            .map((l) => [l.connectionId, l.argPolicies])
+        ),
       }))
     )
   })
@@ -770,6 +778,7 @@ export const admin = new Hono<AdminEnv>()
       skillIds,
       memberIds,
       allowedTools,
+      argPolicies,
       description,
       ...data
     } = input.data
@@ -801,11 +810,13 @@ export const admin = new Hono<AdminEnv>()
         .values({ id, ...data, description: description || null })
         .run()
       for (const connectionId of connectionIds) {
+        const policies = argPolicies[connectionId]
         tx.insert(scopeConnection)
           .values({
             scopeId: id,
             connectionId,
             allowedTools: allowedTools[connectionId] ?? null,
+            argPolicies: policies?.length ? policies : null,
           })
           .run()
       }
@@ -827,6 +838,7 @@ export const admin = new Hono<AdminEnv>()
         secretIds: scopeInput.shape.secretIds.optional(),
         skillIds: scopeInput.shape.skillIds.optional(),
         allowedTools: scopeInput.shape.allowedTools.optional(),
+        argPolicies: scopeInput.shape.argPolicies.optional(),
         memberIds: z.array(z.string()).optional(),
       })
       .safeParse(await c.req.json())
@@ -846,6 +858,7 @@ export const admin = new Hono<AdminEnv>()
       secretIds,
       skillIds,
       allowedTools,
+      argPolicies,
       memberIds,
     } = input.data
     if (connectionIds !== undefined) {
@@ -892,15 +905,18 @@ export const admin = new Hono<AdminEnv>()
       }
       if (connectionIds !== undefined) {
         const tools = allowedTools ?? {}
+        const policiesMap = argPolicies ?? {}
         tx.delete(scopeConnection)
           .where(eq(scopeConnection.scopeId, scopeId))
           .run()
         for (const connectionId of connectionIds) {
+          const policies = policiesMap[connectionId]
           tx.insert(scopeConnection)
             .values({
               scopeId,
               connectionId,
               allowedTools: tools[connectionId] ?? null,
+              argPolicies: policies?.length ? policies : null,
             })
             .run()
         }
@@ -930,6 +946,7 @@ export const admin = new Hono<AdminEnv>()
         secretIds: scopeInput.shape.secretIds,
         skillIds: scopeInput.shape.skillIds,
         allowedTools: scopeInput.shape.allowedTools,
+        argPolicies: scopeInput.shape.argPolicies.optional(),
       })
       .safeParse(await c.req.json())
     if (!input.success)

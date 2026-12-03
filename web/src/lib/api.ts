@@ -98,6 +98,19 @@ export type ApprovalRule = {
   }[]
 }
 
+export type ArgCondition = {
+  path: string
+  op: ApprovalOperator
+  value?: string | number | boolean
+}
+
+export type ToolArgPolicy = {
+  tool: string
+  lock?: Record<string, string | number | boolean>
+  allow?: ArgCondition[]
+  deny?: ArgCondition[]
+}
+
 export type Connection = {
   id: string
   projectId: string
@@ -178,6 +191,8 @@ export type Scope = {
   skillIds: string[]
   // Per connection: allowed tools; null = all.
   allowedTools: Record<string, string[] | null>
+  // Per connection: argument policies (lock/allow/deny).
+  argPolicies?: Record<string, ToolArgPolicy[]>
 }
 
 export type SkillFile = {
@@ -313,6 +328,8 @@ export type Member = {
   createdAt: string
   // Per connection: allowed tools; null = all.
   connections: Record<string, string[] | null>
+  // Per connection: argument policies (lock/allow/deny).
+  argPolicies?: Record<string, ToolArgPolicy[]>
   projectIds: string[]
   scopeIds: string[]
   secretIds: string[]

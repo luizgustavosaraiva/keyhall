@@ -50,6 +50,7 @@ type Grants = AccessValue & { projectIds: string[]; scopeIds: string[] }
 const grantsOf = (m: Member): Grants => ({
   connectionIds: Object.keys(m.connections),
   allowedTools: m.connections,
+  argPolicies: m.argPolicies ?? {},
   secretIds: m.secretIds,
   skillIds: m.skillIds ?? [],
   projectIds: m.projectIds ?? [],
@@ -145,6 +146,12 @@ export function Team({
               id,
               grants.allowedTools[id] ?? null,
             ])
+          ),
+          argPolicies: Object.fromEntries(
+            Object.entries(grants.argPolicies ?? {}).filter(
+              ([id, list]) =>
+                grants.connectionIds.includes(id) && list.length > 0
+            )
           ),
           projectIds: grants.projectIds,
           scopeIds: grants.scopeIds,

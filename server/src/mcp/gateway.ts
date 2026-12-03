@@ -23,6 +23,7 @@ import {
   recordElicitedApproval,
   requestApproval,
 } from "../approvals.js"
+import { applyArgPolicies } from "../arg-policies.js"
 import { callNativeTool, nativeTools } from "../native/index.js"
 import { callScriptTool } from "../scripts-tools/run.js"
 import { scriptTools } from "../scripts-tools/store.js"
@@ -600,16 +601,53 @@ async function invokeTool(
     if (match) tool = match.name
   }
   if (!allowed(link.allowedTools, tool)) return deny()
-  if (needsApproval(link.conn, tool, args)) {
+  let effectiveArgs = args
+  if (link.argPolicies?.length) {
+    const policyResult = applyArgPolicies(
+      link.argPolicies,
+      tool,
+      effectiveArgs ?? {}
+    )
+    if (!policyResult.allowed) {
+      report("denied", `argument policy denied: ${policyResult.reason}`)
+      return {
+        isError: true,
+        content: [
+          {
+            type: "text",
+            text: `argument policy denied: ${policyResult.reason}`,
+          },
+        ],
+      }
+    }
+    effectiveArgs = policyResult.args
+  }
+  if (needsApproval(link.conn, tool, effectiveArgs)) {
     const task = options.task
     const deadline =
       task?.deadline ?? Date.now() + approvalTiming().waitSeconds * 1000
     const elicited = task
       ? undefined
-      : await elicitApproval(access, link, tool, name, args, options, deadline)
+      : await elicitApproval(
+          access,
+          link,
+          tool,
+          name,
+          effectiveArgs,
+          options,
+          deadline
+        )
     const outcome =
       elicited ??
-      (await requestApproval(access, link, tool, name, args, deadline, task))
+      (await requestApproval(
+        access,
+        link,
+        tool,
+        name,
+        effectiveArgs,
+        deadline,
+        task
+      ))
     task?.signal.throwIfAborted()
     if (outcome.status === "denied") {
       report("denied", "Admin denied the call")
@@ -648,22 +686,44 @@ async function invokeTool(
     )
     options.task.signal.throwIfAborted()
     if (!current || !allowed(current.allowedTools, tool)) return deny()
+    if (current.argPolicies?.length) {
+      const policyResult = applyArgPolicies(
+        current.argPolicies,
+        tool,
+        effectiveArgs ?? {}
+      )
+      if (!policyResult.allowed) {
+        report("denied", `argument policy denied: ${policyResult.reason}`)
+        return {
+          isError: true,
+          content: [
+            {
+              type: "text",
+              text: `argument policy denied: ${policyResult.reason}`,
+            },
+          ],
+        }
+      }
+      effectiveArgs = policyResult.args
+    }
     link = current
     options.task.working()
   }
   if (link.conn.kind === "api") {
     const op = operations(link.conn).find((o) => o.name === tool)
     if (!op) return deny()
-    return callOperation(link.conn, op, args)
+    return callOperation(link.conn, op, effectiveArgs)
   }
-  if (link.conn.kind === "native") return callNativeTool(link.conn, tool, args)
-  if (link.conn.kind === "script") return callScriptTool(link, tool, args)
+  if (link.conn.kind === "native")
+    return callNativeTool(link.conn, tool, effectiveArgs)
+  if (link.conn.kind === "script")
+    return callScriptTool(link, tool, effectiveArgs)
   return withUpstream(
     link.conn,
     (client) =>
       client.callTool({
         name: tool,
-        arguments: args,
+        arguments: effectiveArgs,
       }) as Promise<CallToolResult>
   )
 }

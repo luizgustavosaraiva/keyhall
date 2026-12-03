@@ -1,9 +1,13 @@
 import {
   AlertTriangleIcon,
   ArrowRightIcon,
+  ChevronDownIcon,
+  ChevronRightIcon,
   PlusIcon,
   SearchIcon,
+  ShieldIcon,
   SlidersHorizontalIcon,
+  Trash2Icon,
 } from "lucide-react"
 import { type ReactNode, useEffect, useState } from "react"
 import { Monogram } from "@/components/monogram"
@@ -15,11 +19,15 @@ import { Input } from "@/components/ui/input"
 import { Switch } from "@/components/ui/switch"
 import {
   ApiError,
+  type ApprovalOperator,
+  type ArgCondition,
   api,
+  approvalOperators,
   type Connection,
   type Secret,
   type Skill,
   type Tool,
+  type ToolArgPolicy,
 } from "@/lib/api"
 import { useI18n } from "@/lib/i18n"
 import { cn } from "@/lib/utils"
@@ -40,8 +48,263 @@ export type AccessValue = {
   connectionIds: string[]
   // Per connection: allowed tools; missing or null = all.
   allowedTools: Record<string, string[] | null>
+  // Per connection: argument policies (lock/allow/deny).
+  argPolicies?: Record<string, ToolArgPolicy[]>
   secretIds: string[]
   skillIds: string[]
+}
+
+type PolicyMode = "lock" | "allow" | "deny"
+
+function parsePolicyValue(
+  raw: string,
+  op?: ApprovalOperator
+): string | number | boolean | null {
+  if (op === "gt" || op === "lt") {
+    const n = Number(raw)
+    return raw.trim() !== "" && Number.isFinite(n) ? n : null
+  }
+  if (op === "regex") return raw
+  if (raw === "true") return true
+  if (raw === "false") return false
+  if (raw.trim() !== "" && /^-?\d+(?:\.\d+)?$/.test(raw.trim())) {
+    const n = Number(raw.trim())
+    if (Number.isFinite(n)) return n
+  }
+  return raw
+}
+
+function summarizePolicy(policy: ToolArgPolicy): string {
+  const parts: string[] = []
+  if (policy.lock) {
+    for (const [k, v] of Object.entries(policy.lock)) {
+      parts.push(`lock ${k} = ${JSON.stringify(v)}`)
+    }
+  }
+  if (policy.allow?.length) {
+    parts.push(
+      `allow ${policy.allow
+        .map((c) =>
+          c.op === "exists"
+            ? `${c.path} exists`
+            : `${c.path} ${c.op} ${JSON.stringify(c.value)}`
+        )
+        .join(" && ")}`
+    )
+  }
+  if (policy.deny?.length) {
+    parts.push(
+      `deny ${policy.deny
+        .map((c) =>
+          c.op === "exists"
+            ? `${c.path} exists`
+            : `${c.path} ${c.op} ${JSON.stringify(c.value)}`
+        )
+        .join(" && ")}`
+    )
+  }
+  return parts.join(" · ")
+}
+
+function ArgPoliciesSection({
+  connectionId,
+  tools,
+  policies,
+  onChange,
+}: {
+  connectionId: string
+  tools?: Tool[]
+  policies: ToolArgPolicy[]
+  onChange: (next: ToolArgPolicy[]) => void
+}) {
+  const { t } = useI18n()
+  const [open, setOpen] = useState(policies.length > 0)
+  const [tool, setTool] = useState("*")
+  const [mode, setMode] = useState<PolicyMode>("lock")
+  const [path, setPath] = useState("")
+  const [op, setOp] = useState<ApprovalOperator>("eq")
+  const [rawValue, setRawValue] = useState("")
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: reset draft when switching connection
+  useEffect(() => {
+    setOpen(policies.length > 0)
+    setTool("*")
+    setMode("lock")
+    setPath("")
+    setOp("eq")
+    setRawValue("")
+  }, [connectionId])
+
+  const needsValue = mode === "lock" || op !== "exists"
+  const canAdd =
+    tool.trim().length > 0 &&
+    path.trim().length > 0 &&
+    (!needsValue || rawValue.length > 0)
+
+  function addPolicy() {
+    const cleanTool = tool.trim() || "*"
+    const cleanPath = path.trim()
+    if (!cleanPath) return
+    let nextPolicy: ToolArgPolicy
+    if (mode === "lock") {
+      const parsed = parsePolicyValue(rawValue)
+      if (parsed === null) return
+      nextPolicy = { tool: cleanTool, lock: { [cleanPath]: parsed } }
+    } else {
+      let cond: ArgCondition
+      if (op === "exists") {
+        cond = { path: cleanPath, op: "exists" }
+      } else {
+        const parsed = parsePolicyValue(rawValue, op)
+        if (parsed === null) return
+        cond = { path: cleanPath, op, value: parsed }
+      }
+      nextPolicy =
+        mode === "allow"
+          ? { tool: cleanTool, allow: [cond] }
+          : { tool: cleanTool, deny: [cond] }
+    }
+    onChange([...policies, nextPolicy])
+    setPath("")
+    setRawValue("")
+  }
+
+  const datalistId = `arg-policy-tools-${connectionId}`
+
+  return (
+    <div className="bg-muted/40 ring-border flex flex-col rounded-xl ring-1 ring-inset">
+      <button
+        type="button"
+        onClick={() => setOpen((prev) => !prev)}
+        className="flex items-center justify-between gap-2 px-4 py-2.5 text-left"
+      >
+        <span className="flex items-center gap-2 text-sm font-medium">
+          <ShieldIcon className="text-muted-foreground size-4 shrink-0" />
+          {t("scopes.argPolicies")}
+          {policies.length > 0 && (
+            <span className="bg-muted text-muted-foreground rounded-full px-2 py-0.5 text-xs font-normal">
+              {t("scopes.argPoliciesCount", { n: policies.length })}
+            </span>
+          )}
+        </span>
+        {open ? (
+          <ChevronDownIcon className="text-muted-foreground size-4 shrink-0" />
+        ) : (
+          <ChevronRightIcon className="text-muted-foreground size-4 shrink-0" />
+        )}
+      </button>
+
+      {open && (
+        <div className="flex flex-col gap-3 border-t px-4 py-3">
+          <p className="text-muted-foreground text-xs">
+            {t("scopes.argPoliciesHint")}
+          </p>
+
+          {policies.length === 0 ? (
+            <p className="text-muted-foreground text-xs">
+              {t("scopes.argPoliciesEmpty")}
+            </p>
+          ) : (
+            <ul className="flex flex-col gap-1.5">
+              {policies.map((p, idx) => (
+                <li
+                  key={`${p.tool}:${JSON.stringify(p)}`}
+                  className="bg-card ring-border flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-xs ring-1 ring-inset"
+                >
+                  <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5 font-mono">
+                    <span className="bg-muted rounded px-1.5 py-0.5 font-semibold">
+                      {p.tool}
+                    </span>
+                    <span className="text-muted-foreground break-all">
+                      {summarizePolicy(p)}
+                    </span>
+                  </div>
+                  <Button
+                    type="button"
+                    size="icon-sm"
+                    variant="ghost"
+                    aria-label={t("scopes.argPoliciesRemove")}
+                    onClick={() =>
+                      onChange(policies.filter((_, i) => i !== idx))
+                    }
+                  >
+                    <Trash2Icon className="size-3.5" />
+                  </Button>
+                </li>
+              ))}
+            </ul>
+          )}
+
+          <div className="grid gap-2 sm:grid-cols-2">
+            <Input
+              value={tool}
+              list={tools?.length ? datalistId : undefined}
+              onChange={(e) => setTool(e.target.value)}
+              placeholder={t("scopes.argPoliciesToolPlaceholder")}
+              className="h-8 font-mono text-xs"
+            />
+            {tools?.length ? (
+              <datalist id={datalistId}>
+                <option value="*" />
+                {tools.map((item) => (
+                  <option key={item.name} value={item.name} />
+                ))}
+              </datalist>
+            ) : null}
+            <select
+              value={mode}
+              onChange={(e) => setMode(e.target.value as PolicyMode)}
+              className="border-input bg-background h-8 rounded-md border px-2 text-xs"
+            >
+              <option value="lock">{t("scopes.argPoliciesModeLock")}</option>
+              <option value="allow">{t("scopes.argPoliciesModeAllow")}</option>
+              <option value="deny">{t("scopes.argPoliciesModeDeny")}</option>
+            </select>
+            <Input
+              value={path}
+              onChange={(e) => setPath(e.target.value)}
+              placeholder={t("scopes.argPoliciesPathPlaceholder")}
+              className="h-8 font-mono text-xs"
+            />
+            <div className="flex items-center gap-1.5">
+              {mode !== "lock" && (
+                <select
+                  value={op}
+                  onChange={(e) => setOp(e.target.value as ApprovalOperator)}
+                  className="border-input bg-background h-8 rounded-md border px-2 font-mono text-xs"
+                >
+                  {approvalOperators.map((operator) => (
+                    <option key={operator} value={operator}>
+                      {operator}
+                    </option>
+                  ))}
+                </select>
+              )}
+              {needsValue && (
+                <Input
+                  value={rawValue}
+                  onChange={(e) => setRawValue(e.target.value)}
+                  placeholder={t("scopes.argPoliciesValuePlaceholder")}
+                  className="h-8 flex-1 font-mono text-xs"
+                />
+              )}
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={!canAdd}
+                onClick={addPolicy}
+                className="h-8 shrink-0"
+              >
+                <PlusIcon className="size-3.5" />
+                {t("scopes.argPoliciesAdd")}
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  )
 }
 
 // Right pane of the editor: a connection's tools within the scope.
@@ -50,13 +313,17 @@ function ToolPanel({
   tools,
   error,
   value,
+  policies,
   onChange,
+  onPoliciesChange,
 }: {
   connection: Connection
   tools?: Tool[]
   error?: ToolLoadError
   value: string[] | null
+  policies: ToolArgPolicy[]
   onChange: (tools: string[] | null) => void
+  onPoliciesChange: (policies: ToolArgPolicy[]) => void
 }) {
   const { t } = useI18n()
   const [query, setQuery] = useState("")
@@ -116,6 +383,13 @@ function ToolPanel({
           }
         />
       </div>
+
+      <ArgPoliciesSection
+        connectionId={connection.id}
+        tools={tools}
+        policies={policies}
+        onChange={onPoliciesChange}
+      />
 
       {error && (isReauth || isNotConnected) && (
         <div
@@ -473,10 +747,20 @@ export function AccessPicker({
             tools={tools[activeConn.id]}
             error={toolErrors[activeConn.id]}
             value={value.allowedTools[activeConn.id] ?? null}
+            policies={value.argPolicies?.[activeConn.id] ?? []}
             onChange={(list) =>
               onChange({
                 ...value,
                 allowedTools: { ...value.allowedTools, [activeConn.id]: list },
+              })
+            }
+            onPoliciesChange={(next) =>
+              onChange({
+                ...value,
+                argPolicies: {
+                  ...(value.argPolicies ?? {}),
+                  [activeConn.id]: next,
+                },
               })
             }
           />

@@ -1,4 +1,5 @@
 import { eq, inArray } from "drizzle-orm"
+import type { ToolArgPolicy } from "../arg-policies.js"
 import { db } from "../db/index.js"
 import {
   connection,
@@ -100,11 +101,13 @@ export async function updateScopeConnections(
   {
     connectionIds,
     allowedTools = {},
+    argPolicies = {},
     secretIds,
     skillIds,
   }: {
     connectionIds: string[]
     allowedTools?: Record<string, string[] | null>
+    argPolicies?: Record<string, ToolArgPolicy[]>
     // When omitted (undefined), existing scope_secret / scope_skill links are preserved.
     secretIds?: string[]
     skillIds?: string[]
@@ -143,11 +146,13 @@ export async function updateScopeConnections(
   db.transaction((tx) => {
     tx.delete(scopeConnection).where(eq(scopeConnection.scopeId, scopeId)).run()
     for (const connectionId of uniqueConnectionIds) {
+      const policies = argPolicies[connectionId]
       tx.insert(scopeConnection)
         .values({
           scopeId,
           connectionId,
           allowedTools: allowedTools[connectionId] ?? null,
+          argPolicies: policies?.length ? policies : null,
         })
         .run()
     }
@@ -168,6 +173,9 @@ export async function updateScopeConnections(
     connections: uniqueConnectionIds.map((connectionId) => ({
       connectionId,
       allowedTools: allowedTools[connectionId] ?? null,
+      ...(argPolicies[connectionId]?.length
+        ? { argPolicies: argPolicies[connectionId] }
+        : {}),
     })),
   }
 }

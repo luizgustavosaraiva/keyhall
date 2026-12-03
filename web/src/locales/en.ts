@@ -307,6 +307,21 @@ export const en = {
   "scopes.descriptionField": "Description (optional)",
   "scopes.descriptionOrg":
     "Organization scopes can mix connections from different projects; the project becomes part of the tool names.",
+  "scopes.argPolicies": "Argument policies",
+  "scopes.argPoliciesAdd": "Add policy",
+  "scopes.argPoliciesCount": "{n} rules",
+  "scopes.argPoliciesCount_one": "1 rule",
+  "scopes.argPoliciesEmpty":
+    "No argument policies. Lock/inject parameters or restrict calls by argument values.",
+  "scopes.argPoliciesHint":
+    "Server-side rules enforced on every MCP and proxy call.",
+  "scopes.argPoliciesModeAllow": "Allow",
+  "scopes.argPoliciesModeDeny": "Deny",
+  "scopes.argPoliciesModeLock": "Lock / Inject",
+  "scopes.argPoliciesPathPlaceholder": "path (e.g. sector or filter.id)",
+  "scopes.argPoliciesRemove": "Remove policy",
+  "scopes.argPoliciesToolPlaceholder": "tool name or *",
+  "scopes.argPoliciesValuePlaceholder": "value",
   "scopes.descriptionPlaceholder": "What this role or scope is for",
   "scopes.descriptionProject":
     "A scope is a hand-picked set of connections and tools from {project}. Each token sees only its scope.",

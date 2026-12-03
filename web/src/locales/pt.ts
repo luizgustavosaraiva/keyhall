@@ -314,6 +314,21 @@ export const pt: Record<keyof typeof en, string> = {
   "scopes.descriptionField": "Descrição (opcional)",
   "scopes.descriptionOrg":
     "Escopos da organização podem juntar conexões de projetos diferentes; o projeto entra no nome das ferramentas.",
+  "scopes.argPolicies": "Políticas de argumentos",
+  "scopes.argPoliciesAdd": "Adicionar política",
+  "scopes.argPoliciesCount": "{n} regras",
+  "scopes.argPoliciesCount_one": "1 regra",
+  "scopes.argPoliciesEmpty":
+    "Sem políticas de argumentos. Trave/injete parâmetros ou restrinja chamadas pelos valores dos argumentos.",
+  "scopes.argPoliciesHint":
+    "Regras aplicadas no servidor em toda chamada MCP e proxy.",
+  "scopes.argPoliciesModeAllow": "Permitir",
+  "scopes.argPoliciesModeDeny": "Negar",
+  "scopes.argPoliciesModeLock": "Travar / Injetar",
+  "scopes.argPoliciesPathPlaceholder": "caminho (ex.: sector ou filter.id)",
+  "scopes.argPoliciesRemove": "Remover política",
+  "scopes.argPoliciesToolPlaceholder": "ferramenta ou *",
+  "scopes.argPoliciesValuePlaceholder": "valor",
   "scopes.descriptionPlaceholder": "Para que serve este papel ou escopo",
   "scopes.descriptionProject":
     "Um escopo é um conjunto escolhido de conexões e ferramentas de {project}. Cada token só enxerga o seu escopo.",

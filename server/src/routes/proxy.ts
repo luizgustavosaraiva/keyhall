@@ -11,6 +11,7 @@ import {
 } from "../api/openapi.js"
 import { needsApproval, rulesFor } from "../approval-rules.js"
 import { requestApproval } from "../approvals.js"
+import { applyArgPolicies, setAtPath } from "../arg-policies.js"
 import { allowed } from "../mcp/gateway.js"
 import { approvalTiming } from "../settings.js"
 
@@ -109,6 +110,10 @@ export const proxy = new Hono<{ Variables: { access: Access } }>().all(
 
     // With a spec, only its operations pass, and only those allowed for the token.
     const ops = operations(link.conn)
+    const forwardSearchParams = new URLSearchParams(reqUrl.searchParams)
+    let forwardBody: ArrayBuffer | string | undefined = rawBody
+    let forceJsonContentType = false
+
     if (ops.length) {
       const op = matchOperation(ops, method, path)
       if (!op)
@@ -118,14 +123,94 @@ export const proxy = new Hono<{ Variables: { access: Access } }>().all(
         )
       if (!allowed(link.allowedTools, op.name))
         return c.json({ error: `operation not allowed: ${op.name}` }, 403)
-      const parsedBody = parseProxyBody(rawBody, c.req.header("content-type"))
-      const approvalArgs = proxyApprovalArgs(
+      const contentType = c.req.header("content-type")
+      const parsedBody = parseProxyBody(rawBody, contentType)
+      let approvalArgs = proxyApprovalArgs(
         op,
         method,
         path,
         reqUrl.searchParams,
         parsedBody
       )
+      if (link.argPolicies?.length) {
+        const policyResult = applyArgPolicies(
+          link.argPolicies,
+          op.name,
+          approvalArgs
+        )
+        if (!policyResult.allowed) {
+          return c.json(
+            { error: `argument policy denied: ${policyResult.reason}` },
+            403
+          )
+        }
+        approvalArgs = policyResult.args
+        const lockedEntries = Object.entries(policyResult.locked)
+        if (lockedEntries.length > 0) {
+          let bodyObj: Record<string, unknown> | undefined
+          let bodyDirty = false
+          const ensureBodyObj = (): Record<string, unknown> | null => {
+            if (bodyObj) return bodyObj
+            if (rawBody && rawBody.byteLength > 0) {
+              if (
+                !contentType?.toLowerCase().includes("json") ||
+                !parsedBody ||
+                typeof parsedBody !== "object" ||
+                Array.isArray(parsedBody)
+              ) {
+                return null
+              }
+              bodyObj = structuredClone(parsedBody) as Record<string, unknown>
+            } else {
+              bodyObj = {}
+            }
+            return bodyObj
+          }
+
+          for (const [lockPath, lockVal] of lockedEntries) {
+            const topKey = lockPath.split(".")[0]
+            const param = op.params.find((p) => p.name === topKey)
+            if (param?.in === "query") {
+              forwardSearchParams.set(topKey, String(lockVal))
+            } else if (topKey === "body" && lockPath.includes(".")) {
+              const target = ensureBodyObj()
+              if (!target)
+                return c.json(
+                  {
+                    error:
+                      "argument policy lock targets body, but request body is not JSON",
+                  },
+                  400
+                )
+              setAtPath(target, lockPath.slice("body.".length), lockVal)
+              bodyDirty = true
+            } else if (
+              !param &&
+              ["GET", "HEAD"].includes(method) &&
+              !op.hasBody
+            ) {
+              forwardSearchParams.set(lockPath, String(lockVal))
+            } else if (!param) {
+              const target = ensureBodyObj()
+              if (!target)
+                return c.json(
+                  {
+                    error:
+                      "argument policy lock targets body, but request body is not JSON",
+                  },
+                  400
+                )
+              setAtPath(target, lockPath, lockVal)
+              bodyDirty = true
+            }
+          }
+
+          if (bodyDirty && bodyObj) {
+            forwardBody = JSON.stringify(bodyObj)
+            forceJsonContentType = true
+          }
+        }
+      }
       if (needsApproval(link.conn, op.name, approvalArgs)) {
         const outcome = await requestApproval(
           access,
@@ -150,6 +235,14 @@ export const proxy = new Hono<{ Variables: { access: Access } }>().all(
         },
         403
       )
+    } else if (link.argPolicies?.length) {
+      return c.json(
+        {
+          error:
+            "connection has argument policies and requires an OpenAPI spec for proxy calls",
+        },
+        403
+      )
     } else if (rulesFor(link.conn).length > 0) {
       return c.json(
         {
@@ -160,9 +253,14 @@ export const proxy = new Hono<{ Variables: { access: Access } }>().all(
       )
     }
 
+    const forwardSearch = forwardSearchParams.toString()
     let url: URL
     try {
-      url = upstreamUrl(link.conn, path, reqUrl.search)
+      url = upstreamUrl(
+        link.conn,
+        path,
+        forwardSearch ? `?${forwardSearch}` : ""
+      )
     } catch (err) {
       return c.json({ error: (err as Error).message }, 400)
     }
@@ -171,12 +269,13 @@ export const proxy = new Hono<{ Variables: { access: Access } }>().all(
       const value = c.req.header(name)
       if (value) headers.set(name, value)
     }
+    if (forceJsonContentType) headers.set("content-type", "application/json")
     let res: Response
     try {
       res = await fetchSameOrigin(url, {
         method,
         headers,
-        body: rawBody,
+        body: forwardBody,
         signal: AbortSignal.timeout(30_000),
       })
     } catch (err) {
