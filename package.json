@@ -26,6 +26,6 @@
   },
   "packageManager": "pnpm@12.14.0",
   "devDependencies": {
-    "@biomejs/biome": "2.6.8"
+    "@biomejs/biome": "2.6.9"
   }
 }
