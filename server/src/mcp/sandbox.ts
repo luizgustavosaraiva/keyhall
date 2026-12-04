@@ -25,7 +25,12 @@ export const LIMITS = {
   timeoutMs: 60_000,
   // A hard ceiling: QuickJS's own memory limit doesn't count every allocation (large strings
   // got past it in tests), so each run gets a WebAssembly memory that cannot grow beyond this.
-  memoryBytes: 128 * 1024 * 1024,
+  memoryBytes: 256 * 1024 * 1024,
+  // QuickJS heap limit kept below the WASM ceiling so GC runs proactively and OOM surfaces
+  // as a catchable JS error instead of an unrecoverable WASM allocation abort.
+  quickjsMemoryBytes: 192 * 1024 * 1024,
+  // Maximum JSON payload returned by a single host call() / http() / tools() into the VM.
+  maxResponseBytes: 8 * 1024 * 1024,
   stackBytes: 1024 * 1024,
   calls: 100,
   httpCalls: 20,
@@ -162,6 +167,7 @@ async function run(
   host: { callTool: ToolCaller; listTools: ToolLister } | ScriptContext
 ): Promise<RunResult> {
   const runtime = (await freshQuickJS()).newRuntime()
+  runtime.setMemoryLimit(LIMITS.quickjsMemoryBytes)
   runtime.setMaxStackSize(LIMITS.stackBytes)
   const deadline = Date.now() + LIMITS.timeoutMs
   runtime.setInterruptHandler(shouldInterruptAfterDeadline(deadline))
@@ -172,6 +178,14 @@ async function run(
   const pending = new Set<QuickJSDeferredPromise>()
   let calls = 0
   let closed = false
+  let rejectFatal: ((error: Error) => void) | undefined
+  const fatal = new Promise<never>((_, reject) => {
+    rejectFatal = reject
+  })
+  // Prevent Node from treating an early fatal rejection as unhandled before Promise.race attaches.
+  fatal.catch(() => {})
+
+  const formatMb = (bytes: number) => (bytes / (1024 * 1024)).toFixed(1)
 
   const pump = () => {
     if (!closed) runtime.executePendingJobs()
@@ -188,27 +202,54 @@ async function run(
     const settle = (fn: () => void) => {
       if (closed) return
       pending.delete(deferred)
-      fn()
-      deferred.dispose()
-      pump()
+      try {
+        fn()
+      } catch (err) {
+        rejectFatal?.(err instanceof Error ? err : new Error(String(err)))
+        return
+      } finally {
+        try {
+          deferred.dispose()
+        } catch {}
+      }
+      try {
+        pump()
+      } catch (err) {
+        rejectFatal?.(err instanceof Error ? err : new Error(String(err)))
+      }
     }
+    const rejectInVm = (message: string) =>
+      settle(() => {
+        const err = vm.newError(message)
+        try {
+          deferred.reject(err)
+        } finally {
+          err.dispose()
+        }
+      })
     Promise.resolve()
       .then(work)
       .then(
-        (value) =>
-          settle(() => {
-            const s = vm.newString(JSON.stringify(value ?? null))
-            deferred.resolve(s)
-            s.dispose()
-          }),
-        (error: unknown) =>
-          settle(() => {
-            const err = vm.newError(
-              error instanceof Error ? error.message : String(error)
+        (value) => {
+          const serialized = JSON.stringify(value ?? null)
+          const bytes = Buffer.byteLength(serialized, "utf8")
+          if (bytes > LIMITS.maxResponseBytes) {
+            rejectInVm(
+              `Response too large (${formatMb(bytes)} MB; limit is ${formatMb(LIMITS.maxResponseBytes)} MB). Narrow your filters or paginate.`
             )
-            deferred.reject(err)
-            err.dispose()
+            return
+          }
+          settle(() => {
+            const s = vm.newString(serialized)
+            try {
+              deferred.resolve(s)
+            } finally {
+              s.dispose()
+            }
           })
+        },
+        (error: unknown) =>
+          rejectInVm(error instanceof Error ? error.message : String(error))
       )
     return deferred.handle
   }
@@ -282,7 +323,7 @@ async function run(
         Math.max(0, deadline - Date.now())
       )
     })
-    const outcome = await Promise.race([settled, timeout])
+    const outcome = await Promise.race([settled, timeout, fatal])
     if (outcome === "timeout")
       return fail(`Timed out after ${LIMITS.timeoutMs / 1000} s`)
     if (outcome.error) {
@@ -299,9 +340,19 @@ async function run(
     clearTimeout(timer)
     closed = true
     stop.abort()
-    for (const d of pending) d.dispose()
-    vm.dispose()
-    runtime.dispose()
+    for (const d of pending) {
+      try {
+        d.dispose()
+      } catch {}
+    }
+    // If QuickJS aborted on OOM, JS_FreeRuntime can fail its leak assertion; the whole
+    // WebAssembly instance + memory is discarded right after this function returns.
+    try {
+      vm.dispose()
+    } catch {}
+    try {
+      runtime.dispose()
+    } catch {}
   }
 }
 

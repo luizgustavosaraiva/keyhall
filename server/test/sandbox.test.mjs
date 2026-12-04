@@ -100,3 +100,60 @@ test("stops endless loops, hung promises, runaway memory and call floods", async
   )
   assert.match(flood.ok ? "" : flood.error, /More than \d+ calls/)
 })
+
+test("handles multi-megabyte nested tool payloads (~3.5 MB) without crashing QuickJS", async () => {
+  // Mirrors a real Metabase search_content payload (~1,000 nested rows with SQL blobs).
+  const bigCaller = async (name) => {
+    if (name === "huge_search") {
+      const sqlBlob =
+        "SELECT id, name, amount FROM ledger WHERE active = true -- ".repeat(50)
+      return {
+        total: 1000,
+        data: Array.from({ length: 1000 }, (_, i) => ({
+          id: i + 1,
+          model: i % 10 === 0 ? "card" : "table",
+          name: `Item ${i + 1}`,
+          dataset_query: { type: "native", native: { query: sqlBlob } },
+          result_metadata: [
+            { name: "id", base_type: "type/Integer" },
+            { name: "name", base_type: "type/Text" },
+          ],
+        })),
+      }
+    }
+    return { ok: true }
+  }
+  const run = await runCode(
+    `const res = await call("huge_search", {})
+    const cards = res.data.filter((item) => item.model === "card")
+    return { total: res.total, cards: cards.length, firstCardId: cards[0].id }`,
+    bigCaller
+  )
+  assert.deepEqual(run, {
+    ok: true,
+    result: { total: 1000, cards: 100, firstCardId: 1 },
+    logs: [],
+  })
+})
+
+test("rejects oversized tool responses cleanly before entering QuickJS", async () => {
+  const oversizedCaller = async (name) => {
+    if (name === "giant")
+      return { blob: "x".repeat(LIMITS.maxResponseBytes + 1024) }
+    return { fallback: "ok" }
+  }
+  const run = await runCode(
+    `let errMsg = ""
+    try {
+      await call("giant", {})
+    } catch (e) {
+      errMsg = e.message
+    }
+    const next = await call("other", {})
+    return { errMsg, next }`,
+    oversizedCaller
+  )
+  assert.equal(run.ok, true, run.ok ? "" : run.error)
+  assert.match(run.result.errMsg, /Response too large/i)
+  assert.deepEqual(run.result.next, { fallback: "ok" })
+})
