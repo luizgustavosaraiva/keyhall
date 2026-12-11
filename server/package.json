@@ -17,25 +17,25 @@
     "test": "node --test test/*.test.mjs"
   },
   "dependencies": {
-    "@better-auth/api-key": "^1.7.27",
+    "@better-auth/api-key": "^1.7.30",
     "@hono/node-server": "^2.1.11",
     "@jitl/quickjs-wasmfile-release-sync": "0.32.0",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "ajv": "8.20.0",
-    "better-auth": "^1.7.27",
+    "better-auth": "^1.7.30",
     "better-sqlite3": "^13.2.0",
     "drizzle-orm": "^0.45.4",
     "hono": "^4.13.21",
     "ipaddr.js": "1.9.1",
     "quickjs-emscripten-core": "0.32.0",
-    "re2js": "2.9.0",
-    "undici": "^8.13.1",
+    "re2js": "2.10.0",
+    "undici": "^8.14.1",
     "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/better-sqlite3": "^9.6.0",
-    "@types/node": "^26.6.6",
-    "auth": "^1.7.27",
+    "@types/node": "^26.6.11",
+    "auth": "^1.7.30",
     "drizzle-kit": "^0.31.11",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2"
