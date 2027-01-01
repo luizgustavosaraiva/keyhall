@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-FROM node:24-slim@sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4bae44f11e850597b48f AS build
+FROM node:24-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202 AS build
 # better-sqlite3 compiles its native module on install
 RUN apt-get update && apt-get install -y --no-install-recommends python3 make g++ \
   && rm -rf /var/lib/apt/lists/*
@@ -20,7 +20,7 @@ RUN cd /out/node_modules/.pnpm \
     node_modules/@esbuild-kit node_modules/tsx \
     node_modules/.bin/drizzle-kit node_modules/.bin/esbuild node_modules/.bin/tsx
 
-FROM node:24-slim@sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4bae44f11e850597b48f
+FROM node:24-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202
 ENV NODE_ENV=production HOST=0.0.0.0 PORT=8787 DATABASE_PATH=/data/keyhall.db
 WORKDIR /app/server
 COPY --from=build /out ./
